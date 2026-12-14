@@ -1,0 +1,13 @@
+# stock-researcher 核心依赖：无
+#
+# 核心链路（行情获取 → 量化分析 → 概率预测 → 研究简报 → Word/PPT/PDF 导出）
+# 全部走 Python 标准库，不装任何包也能跑：
+#   python scripts/stock_predict.py 600519
+#   python scripts/research_hub_cli.py brief 600519
+#   python scripts/research_hub_cli.py export 600519 --format docx
+#
+# 需要 MCP Server 或第三方增强引擎时再按需装：
+#   pip install -r requirements-optional.txt
+#
+# 注意：语音（voice_interface）与外部 MCP 桥（mcp_external_bridge）两个模块
+# 刻意不在核心依赖里，也不在上架包内；它们需要显式开关才会生效。

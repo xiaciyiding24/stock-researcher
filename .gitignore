@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# 环境与密钥(只提交 .env.example)
+.env
+
+# 系统与日志
+.DS_Store
+Thumbs.db
+*.log
+
+# Node(如安装前端工具)
+node_modules/
