@@ -366,3 +366,8 @@ stock-researcher/
 
 > ⚠️ **本工具仅供学习参考，不构成任何形式的投资建议。** 股市有风险，投资需谨慎。
 
+****
+
+## English
+
+**Global quant research for A-share/HK/US stocks, funds, ETFs, futures, gold and bonds.** Probabilistic forecasts with empirical distributions, quantiles and direction probabilities calibrated on historical hits; portfolio-level research with concentration and risk aggregation; multi-source data with automatic failover and clearly-labeled availability; traceable evidence chains; Word/PPT/PDF export. Pure Python stdlib core — zero dependencies, no API key. For research reference only, not investment advice.
