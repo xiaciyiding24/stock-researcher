@@ -1,5 +1,17 @@
 # 股票研究员 v15.0 — 真实数据 + 概率预测 + 研究闭环 + 组合级研究 + 可导出报告（核心零依赖）
 
+<a id="top"></a>
+
+![封面：全球股票 智能投研 — Global Stock Researcher](assets/cover.png)
+
+> **中文** · A 股、港美股、基金、ETF、期货与黄金：多源数据、概率预测、证据链可追溯。
+>
+> **English** · Global quant research across 12 markets — A-shares, HK/US stocks, funds, ETFs, futures, gold and bonds — with probabilistic forecasts, traceable evidence chains and a zero-dependency core.
+
+**中文** · [English](#english)
+
+---
+
 > 纯 Python 标准库，零 pip install，覆盖 12 个全球市场。
 > 数据源：腾讯财经 + 东方财富 + 新浪/雪球/同花顺/期货交易所（免费无 Key）+ akshare/yfinance（可选增强）。
 >
@@ -371,3 +383,5 @@ stock-researcher/
 ## English
 
 **Global quant research for A-share/HK/US stocks, funds, ETFs, futures, gold and bonds.** Probabilistic forecasts with empirical distributions, quantiles and direction probabilities calibrated on historical hits; portfolio-level research with concentration and risk aggregation; multi-source data with automatic failover and clearly-labeled availability; traceable evidence chains; Word/PPT/PDF export. Pure Python stdlib core — zero dependencies, no API key. For research reference only, not investment advice.
+
+<p align="right"><sub><a href="#top">↑ 中文 / Back to top</a></sub></p>
