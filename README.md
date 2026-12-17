@@ -4,9 +4,9 @@
 
 ![封面：全球股票 智能投研 — Global Stock Researcher](assets/cover.png)
 
-> **中文** · A 股、港美股、基金、ETF、期货与黄金：多源数据、概率预测、证据链可追溯。
+> **中文** · 全球智能投研：A 股、港股、美股、基金、ETF、期货、黄金、债券的量化分析与概率预测，多源降级、证据可溯、纯标准库
 >
-> **English** · Global quant research across 12 markets — A-shares, HK/US stocks, funds, ETFs, futures, gold and bonds — with probabilistic forecasts, traceable evidence chains and a zero-dependency core.
+> **English** · Global quant research: A/HK/US stocks, funds, ETFs, futures, gold and bonds with probabilistic forecasts, source failover, traceable evidence, pure stdlib
 
 **中文** · [English](#english)
 
