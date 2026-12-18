@@ -10,8 +10,7 @@ description_zh: >-
   全球智能投研工具 v15.0：A股/港股/美股/基金/ETF/期货/黄金/债券全资产量化分析与概率预测，组合级研究（多持仓加权聚合/集中度/风险）。
   数据层多源自动降级（腾讯/东方财富/新浪/雪球/同花顺/期货所/akshare/yfinance），来源与时效随数据一起标注，
   数据源不可用时明说不可用而不是拿 0 价冒充；预测给经验分布与分位数、方向概率与区间，并可按历史命中样本做概率校准；
-  支持多标的批量研究与两份简报差异对比；报告可导出 Word/PPT/PDF（纯标准库渲染，可选 python-docx/python-pptx/reportlab 增强）；
-  研究简报附可追溯证据链。纯 Python 标准库核心零依赖，全部数据源免费无 Key。预测评分≠盈利保证，不构成投资建议。
+  支持多标的批量研究与两份简报差异对比；报告可导出 Word/PPT/PDF（纯标准库渲染，可选 python-docx/python-pptx/reportlab 增强）； 研究简报附可追溯证据链。纯 Python 标准库核心零依赖，全部数据源免费无 Key。预测评分≠盈利保证，不构成投资建议。
 description_en: >-
   Global investment research toolkit v15.0: quantitative analysis and probabilistic forecasting for
   A-shares, HK/US stocks, funds, ETFs, futures, gold and bonds, plus portfolio-level research
