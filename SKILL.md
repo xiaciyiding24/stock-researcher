@@ -5,7 +5,7 @@ research_capability_version: 15.0.0
 display_name: 全球智能投研
 display_name_en: Global Stock Researcher
 license: MIT
-author: skill-of-me
+author: "Skill of Me"
 description_zh: >-
   全球智能投研工具 v15.0：A股/港股/美股/基金/ETF/期货/黄金/债券全资产量化分析与概率预测，组合级研究（多持仓加权聚合/集中度/风险）。
   数据层多源自动降级（腾讯/东方财富/新浪/雪球/同花顺/期货所/akshare/yfinance），来源与时效随数据一起标注，
@@ -56,6 +56,7 @@ auto_trigger:
     - "(组合|仓位|资产配置|再平衡).*(优化|诊断|建议)"
     - "(研究简报|证据链|数据摄入|CSV|Excel|新闻去重).*(分析|生成|研究)"
     - "(导出|生成|写).*(Word|word|PPT|ppt|PDF|pdf|报告)"
+allowed-tools: Bash, Read, Write, Edit, Glob, Grep, WebFetch, WebSearch
 ---
 
 # 股票研究员 v15.0 — 真实数据 + 概率预测 + 研究闭环 + 组合级研究 + 可导出报告

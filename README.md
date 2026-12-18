@@ -47,7 +47,7 @@ git clone https://github.com/xiaciyiding24/stock-researcher.git
 > 🆕 **v14 研究闭环**：多标的批量研究对比表（带数据质量门槛）+ 两份简报差异对比
 > （评分/方向/置信度/质量/周期概率/因子/风险，判定是否实质性变化）。
 > 同时修复证据观测时间与数据截止被当前时间顶替、弃权仍展示占位概率、缓存清理不删磁盘文件等诚实性问题。
-> 版本 14.0.0（内核与研究能力层同版本）；v12 统一研究中枢与 v13 导出能力全部保留。
+> 版本 15.0.0（内核与研究能力层同版本）；v12 统一研究中枢与 v13 导出能力全部保留。
 >
 > 🆕 **v12 研究智能中枢**：统一实时/历史获取、CSV/JSON/XLSX/PDF 摄入、新闻去重与事件抽取、
 > 股票/基金/期货多资产因子、1d/5d/1M/3M/6M 概率分布与样本外 Brier 校准、证据链、
@@ -412,5 +412,13 @@ stock-researcher/
 ## English
 
 **Global quant research for A-share/HK/US stocks, funds, ETFs, futures, gold and bonds.** Probabilistic forecasts with empirical distributions, quantiles and direction probabilities calibrated on historical hits; portfolio-level research with concentration and risk aggregation; multi-source data with automatic failover and clearly-labeled availability; traceable evidence chains; Word/PPT/PDF export. Pure Python stdlib core — zero dependencies, no API key. For research reference only, not investment advice.
+
+<p align="right"><sub><a href="#top">↑ 中文 / Back to top</a></sub></p>
+
+---
+
+## License / 许可
+
+MIT License © 2026 xiaciyiding24 · 可自由使用、复制、修改、合并、发布、分发、再许可及销售，须保留版权与许可声明。见 [LICENSE](LICENSE)。
 
 <p align="right"><sub><a href="#top">↑ 中文 / Back to top</a></sub></p>
