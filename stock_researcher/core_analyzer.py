@@ -16,15 +16,11 @@ import time
 from typing import Dict, List, Optional
 from dataclasses import dataclass
 
-from stock_researcher.core_technical import TechnicalAnalyzer, TechnicalIndicators
-from stock_researcher.core_valuation import ValuationAnalyzer, ValuationMetrics
-from stock_researcher.core_prediction_engine import ThreeDimensionPredictionEngine, ThreeDimensionPrediction
-
-from stock_researcher.agents_buffett import BuffettAnalyzer, BuffettAnalysis
-from stock_researcher.agents_graham import GrahamAnalyzer, GrahamAnalysis
-from stock_researcher.agents_lynch import LynchAnalyzer, LynchAnalysis
-from stock_researcher.agents_technical import TechnicalAgent, TechnicalAgentResult
-from stock_researcher.agents_sentiment import SentimentAnalyzer, SentimentResult
+from stock_researcher.core import (TechnicalAnalyzer, TechnicalIndicators, ValuationAnalyzer,
+                                   ValuationMetrics, ThreeDimensionPredictionEngine, ThreeDimensionPrediction)
+from stock_researcher.agents import (BuffettAnalyzer, BuffettAnalysis, GrahamAnalyzer, GrahamAnalysis,
+                                     LynchAnalyzer, LynchAnalysis, TechnicalAgent, TechnicalAgentResult,
+                                     SentimentAnalyzer, SentimentResult)
 
 from stock_researcher.data_market import MarketData
 from stock_researcher.data_fundamental import FundamentalData
@@ -37,8 +33,7 @@ from stock_researcher.tracker_portfolio import PortfolioTracker
 from stock_researcher.tracker_alerts import AlertSystem
 from stock_researcher.tracker_monitor import StockMonitor
 
-from stock_researcher.index_analysis_indices import IndexAnalyzer, IndexResult
-from stock_researcher.sector_analysis_sectors import SectorAnalyzer, SectorResult
+from stock_researcher.sector_analysis import SectorAnalyzer, SectorResult
 from stock_researcher.industry_chain import IndustryChainAnalyzer, AShareChainAnalyzer, ChainAnalysisResult
 
 
@@ -123,7 +118,9 @@ class StockResearcher:
         self.alert_system = AlertSystem(data_dir)
         self.monitor = StockMonitor(data_dir)
 
-        # 指数分析器
+        # 指数分析器（惰性导入：index_analysis 合并了 global_trends，其模块级会导入
+        # stock_predict 并评估国内直连开关，不能在包导入期触发）
+        from stock_researcher.index_analysis import IndexAnalyzer
         self.index_analyzer = IndexAnalyzer()
 
         # 板块分析器
@@ -509,7 +506,7 @@ class StockResearcher:
             # v5.0 新增：价值投资决策整合分析
             value_investing_dict = {}
             try:
-                from stock_researcher.value_investing_decision_integration import ValueInvestingDecision
+                from stock_researcher.value_investing import ValueInvestingDecision
                 vi_decision = ValueInvestingDecision()
                 vi_report = vi_decision.analyze(code)
                 value_investing_dict = {
@@ -541,7 +538,7 @@ class StockResearcher:
                 }
             )
 
-    def analyze_index(self, index_code: str = None) -> List[IndexResult]:
+    def analyze_index(self, index_code: str = None) -> "List[IndexResult]":
         """
         分析指数
 

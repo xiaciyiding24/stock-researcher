@@ -820,8 +820,7 @@ def _run_masters_command() -> bool:
             err = (q or {}).get("error", "未知错误")
             print(f"❌ 无法获取 {code} 行情：{err}")
             return True
-        from stock_researcher.agents_master_input import MasterInput
-        from stock_researcher.agents_master_council import MasterCouncil
+        from stock_researcher.agents import MasterInput, MasterCouncil
         inp = MasterInput.from_market(
             code=q.get("code", code), name=q.get("name", ""),
             price=q.get("price", 0), pe=q.get("pe", 0),
@@ -942,14 +941,14 @@ def _run_v90_command() -> bool:
     try:
         if "--sector-ranking" in sys.argv:
             market = _arg_value("--sector-ranking", "cn")
-            from stock_researcher.sector_analysis_relative_strength import rps_ranking
+            from stock_researcher.sector_analysis import rps_ranking
             results = rps_ranking(market=market)
-            from stock_researcher.sector_analysis_relative_strength import SectorRelativeStrength
+            from stock_researcher.sector_analysis import SectorRelativeStrength
             print(SectorRelativeStrength.format_ranking(results, market=market))
             return True
         if "--index-regime" in sys.argv:
             code = _arg_value("--index-regime", "sh000001")
-            from stock_researcher.index_analysis_market_regime import MarketRegimeClassifier
+            from stock_researcher.index_analysis import MarketRegimeClassifier
             print(MarketRegimeClassifier.format(MarketRegimeClassifier().classify(code)))
             return True
         if "--scenario" in sys.argv:
@@ -964,7 +963,7 @@ def _run_v90_command() -> bool:
             return True
         if "--topdown" in sys.argv:
             market = _arg_value("--topdown", "cn")
-            from stock_researcher.analysis_top_down import TopDownReport
+            from stock_researcher.analysis import TopDownReport
             print(TopDownReport.format(TopDownReport().build(market=market)))
             return True
     except Exception as e:

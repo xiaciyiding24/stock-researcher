@@ -103,7 +103,7 @@ def _compute_scenario(prices: List[float]) -> Dict:
 def _compute_forecast(code: str, asset_type: str, prices: List[float]) -> Dict:
     """多周期涨跌预测（MultiHorizonForecaster，含 ML overlay）。"""
     try:
-        from stock_researcher.fusion_multi_horizon_forecaster import MultiHorizonForecaster
+        from stock_researcher.fusion import MultiHorizonForecaster
         kline = {"closes": prices}
         mhf = MultiHorizonForecaster()
         f = mhf.forecast_asset(code, asset_type=asset_type, prices=prices)

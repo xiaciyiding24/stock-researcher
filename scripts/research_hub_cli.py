@@ -37,8 +37,9 @@ from stock_researcher.research_batch import (
 from stock_researcher.research_portfolio import (
     PortfolioResearcher, holdings_from_file,
 )
+from stock_researcher.research_case_forecasting import CaseBasedForecastEngine, CaseLibrary
 from stock_researcher.research_contracts import DISCLAIMER, ResearchReport
-from stock_researcher.research_data import DatasetLoader, LiveDataProvider
+from stock_researcher.research_data import DatasetLoader, LiveDataProvider, infer_market
 from stock_researcher.research_hub import ResearchHub
 
 _BINARY_FORMATS = ("docx", "pptx", "pdf")
@@ -246,8 +247,21 @@ def _write_outputs(report: ResearchReport, args: argparse.Namespace) -> List[str
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
-    hub = ResearchHub(provider=LiveDataProvider(use_network=not args.offline,
-                                                cache_ttl=args.cache_ttl))
+    tracker = None
+    behavior = None
+    if args.track:
+        from stock_researcher.evolution_prediction_tracker import PredictionTracker
+        tracker = PredictionTracker()
+    if args.client_id:
+        from stock_researcher.advisor import UserBehaviorTracker
+        behavior = UserBehaviorTracker()
+    hub = ResearchHub(
+        provider=LiveDataProvider(use_network=not args.offline, cache_ttl=args.cache_ttl,
+                                  validate_quotes=not args.no_validate_sources,
+                                  validate_history=args.validate_history,
+                                  time_budget=args.time_budget),
+        tracker=tracker, behavior_analytics=behavior,
+    )
     contracts = [x.strip() for x in (args.contracts or "").split(",") if x.strip()] or None
     try:
         report = hub.analyze(
@@ -256,6 +270,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             include_news=not args.no_news, include_flow=not args.no_flow,
             include_fundamentals=not args.no_fundamentals,
             futures_contracts=contracts, spot_price=args.spot,
+            regime=args.regime, track=args.track, client_id=args.client_id,
         )
     except Exception as exc:
         print(_json({"status": "error", "error": str(exc)[:300]}))
@@ -308,8 +323,67 @@ def cmd_file(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cases(args: argparse.Namespace) -> int:
+    """用本地历史案例库预测当前价格序列，并输出样本外验证与相似案例。"""
+    try:
+        library = CaseLibrary.load(args.library)
+        dataset = DatasetLoader.load(args.path)
+        market, clean, inferred = infer_market(args.symbol or Path(dataset.name).stem)
+        asset_type = args.asset_type or inferred
+        series = DatasetLoader.to_price_series(dataset, args.symbol or clean,
+                                               asset_type=asset_type, market=market)
+        forecasts = CaseBasedForecastEngine(case_library=library).forecast_multi(
+            series.closes, dates=series.dates, symbol=args.symbol or clean,
+            asset_type=asset_type, regime=args.regime, volumes=series.volumes,
+        )
+    except Exception as exc:
+        print(_json({"status": "error", "error": str(exc)[:300]}))
+        return 2
+    payload = {
+        "status": "ok", "symbol": args.symbol or clean, "regime": args.regime,
+        "case_count": len(library), "forecasts": [f.to_dict() for f in forecasts],
+        "disclaimer": DISCLAIMER,
+    }
+    if args.format == "json":
+        text = _json(payload)
+        suffix = ".json"
+    else:
+        lines = [f"# {payload['symbol']} 历史案例预测", "",
+                 f"- 案例库：{args.library}（{len(library)} 个案例）",
+                 f"- 体制：{args.regime}", "",
+                 "| 周期 | 方向 | 上涨 | 震荡 | 下跌 | 中位收益 | 90%区间 | 样本外技能 | 稳定性 |",
+                 "|---|---|---:|---:|---:|---:|---|---:|---:|"]
+        for f in forecasts:
+            if f.abstain:
+                lines.append(f"| {f.horizon} | 弃权 | — | — | — | — | — | — | — |")
+            else:
+                q05, q95 = f.quantiles.get("p05", 0), f.quantiles.get("p95", 0)
+                skill = f"{f.skill_score:+.3f}" if f.skill_score is not None else "—"
+                lines.append(f"| {f.horizon} | {f.direction} | {f.probability_up:.0%} | "
+                             f"{f.probability_flat:.0%} | {f.probability_down:.0%} | "
+                             f"{f.median_return_pct:+.2f}% | [{q05:+.2f}%, {q95:+.2f}%] | "
+                             f"{skill} | {f.stability_score or 0:.2f} |")
+        lines.extend(["", "## 条件化复核计划", ""])
+        for plan in payload["forecasts"]:
+            p = plan.get("playbook") or {}
+            if p:
+                lines.append(f"- {p.get('horizon')}：{p.get('confirmation') or p.get('action')}；"
+                             f"{p.get('invalidation', '')}")
+        lines.extend(["", f"> {DISCLAIMER}"])
+        text = "\n".join(lines)
+        suffix = ".md"
+    try:
+        written = _write_text(text, args.out, suffix)
+    except Exception as exc:
+        print(_json({"status": "error", "error": str(exc)[:300]}))
+        return 6
+    if written:
+        print(_json({"status": "ok", "written": [written], "case_count": len(library)}))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="stock-researcher v14 Research Intelligence Hub")
+    parser = argparse.ArgumentParser(description="stock-researcher v16 Research Intelligence Hub")
     sub = parser.add_subparsers(dest="command", required=True)
 
     doctor = sub.add_parser("doctor", help="离线能力自检")
@@ -336,6 +410,12 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--no-fundamentals", action="store_true")
     analyze.add_argument("--offline", action="store_true", help="不请求网络（通常只用于验证输入）")
     analyze.add_argument("--cache-ttl", type=float, default=15.0)
+    analyze.add_argument("--regime", default="unknown", help="市场体制：unknown/bull/bear/range")
+    analyze.add_argument("--track", action="store_true", help="将未弃权预测写入本地跟踪账本")
+    analyze.add_argument("--client-id", default="", help="记录用户行为事件的安全客户标识")
+    analyze.add_argument("--no-validate-sources", action="store_true", help="关闭行情多源交叉验证")
+    analyze.add_argument("--validate-history", action="store_true", help="拉取第二历史源并按日期验证")
+    analyze.add_argument("--time-budget", type=float, default=45.0, help="单次数据采集总预算（秒）")
     analyze.add_argument("--min-quality", default="", choices=[""] + list(GATE_CHOICES),
                          help="数据质量门槛；未达标时退出码为 5")
     analyze.add_argument("--format", choices=_FORMAT_CHOICES, default="markdown")
@@ -343,6 +423,16 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--engine", default="auto",
                         help="docx/pptx/pdf 渲染引擎：auto、stdlib 或 python-docx/python-pptx/reportlab")
     analyze.set_defaults(func=cmd_analyze)
+
+    cases = sub.add_parser("cases", help="用本地历史案例库预测并输出样本外验证")
+    cases.add_argument("--library", required=True, help="案例库 JSON（cases 数组）")
+    cases.add_argument("--path", required=True, help="当前标的历史 CSV/JSON/XLSX")
+    cases.add_argument("--symbol", default="")
+    cases.add_argument("--asset-type", default="", choices=["", "stock", "fund", "index", "futures"])
+    cases.add_argument("--regime", default="unknown", help="市场体制：unknown/bull/bear/range")
+    cases.add_argument("--format", choices=["markdown", "json"], default="json")
+    cases.add_argument("--out", default="")
+    cases.set_defaults(func=cmd_cases)
 
     file_cmd = sub.add_parser("file", help="分析 CSV/JSON/XLSX/PDF/文本数据集")
     file_cmd.add_argument("--path", required=True)

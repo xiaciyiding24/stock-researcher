@@ -14,10 +14,12 @@ TTL 缓存装饰器（v5.0 新增）
 """
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import json
 import os
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -35,6 +37,8 @@ TTL_INDEX = 60
 _MEM_CACHE: dict[str, tuple[float, Any]] = {}
 _MEM_LOCK = threading.Lock()
 _MEM_MAX_SIZE = 1000
+# 记录曾写入的键，内存淘汰后 cache_clear 仍能清掉对应磁盘文件。
+_KNOWN_KEYS: set[str] = set()
 
 # 磁盘缓存目录
 _DISK_CACHE_DIR = Path(__file__).resolve().parents[1] / ".cache" / "v5"
@@ -62,42 +66,64 @@ def _disk_get(key: str, ttl: int) -> Optional[Any]:
                 pass
             return None
         return payload.get("value")
-    except (OSError, json.JSONDecodeError, ValueError):
+    except (OSError, json.JSONDecodeError, ValueError, AttributeError, TypeError):
         return None
 
 
 def _disk_set(key: str, value: Any) -> None:
-    """写入磁盘缓存"""
+    """同目录临时文件 + os.replace 原子写入，避免并发读到半截 JSON。"""
     fp = _disk_key(key)
+    temporary = None
     try:
-        with fp.open("w", encoding="utf-8") as f:
+        fd, temporary = tempfile.mkstemp(prefix=f".{fp.stem}.", suffix=".tmp",
+                                         dir=str(fp.parent))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"_ts": time.time(), "value": value}, f, ensure_ascii=False)
-    except (OSError, TypeError, ValueError):
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, fp)
+        temporary = None
+        with _MEM_LOCK:
+            _KNOWN_KEYS.add(key)
+    except (OSError, TypeError, ValueError, OverflowError):
         pass  # 不可序列化值静默跳过
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def _mem_get(key: str, ttl: int) -> Optional[Any]:
-    """从内存读取缓存"""
+    """读取缓存副本；命中后移到末尾形成真正 LRU。"""
     with _MEM_LOCK:
-        ent = _MEM_CACHE.get(key)
+        ent = _MEM_CACHE.pop(key, None)
         if ent is None:
             return None
         ts, val = ent
         if time.time() - ts > ttl:
-            _MEM_CACHE.pop(key, None)
             return None
-        return val
+        try:
+            result = copy.deepcopy(val)
+        except Exception:
+            return None
+        _MEM_CACHE[key] = (ts, val)
+        return result
 
 
 def _mem_set(key: str, value: Any) -> None:
-    """写入内存缓存，超限时淘汰最旧条目"""
+    """写入独立副本，超限时逐出最久未命中条目。"""
+    try:
+        stored = copy.deepcopy(value)
+    except Exception:
+        return
     with _MEM_LOCK:
-        if len(_MEM_CACHE) >= _MEM_MAX_SIZE:
-            # 淘汰 20% 最旧条目
-            sorted_items = sorted(_MEM_CACHE.items(), key=lambda kv: kv[1][0])
-            for k, _ in sorted_items[: max(1, _MEM_MAX_SIZE // 5)]:
-                _MEM_CACHE.pop(k, None)
-        _MEM_CACHE[key] = (time.time(), value)
+        _KNOWN_KEYS.add(key)
+        _MEM_CACHE.pop(key, None)
+        while _MEM_CACHE and len(_MEM_CACHE) >= max(1, _MEM_MAX_SIZE):
+            _MEM_CACHE.pop(next(iter(_MEM_CACHE)))
+        _MEM_CACHE[key] = (time.time(), stored)
 
 
 def cached(ttl: int = TTL_FINANCIAL_SNAPSHOT,
@@ -161,10 +187,13 @@ def cached(ttl: int = TTL_FINANCIAL_SNAPSHOT,
             return result
 
         def _clear_cache() -> None:
-            # 先取键再清内存：原写法先 clear 再 list，磁盘文件永远删不掉。
+            prefix = f"{fn.__module__}.{fn.__name__}:"
             with _MEM_LOCK:
-                keys = list(_MEM_CACHE)
-                _MEM_CACHE.clear()
+                keys = [k for k in _MEM_CACHE if k.startswith(prefix)]
+                keys.extend(k for k in _KNOWN_KEYS - set(keys) if k.startswith(prefix))
+                for k in keys:
+                    _MEM_CACHE.pop(k, None)
+                    _KNOWN_KEYS.discard(k)
             for k in keys:
                 try:
                     _disk_key(k).unlink(missing_ok=True)
@@ -181,13 +210,16 @@ def clear_all_cache() -> int:
     """清除全部缓存，返回清除的磁盘文件数"""
     with _MEM_LOCK:
         _MEM_CACHE.clear()
+        _KNOWN_KEYS.clear()
     count = 0
-    for fp in _DISK_CACHE_DIR.glob("*.json"):
-        try:
-            fp.unlink()
-            count += 1
-        except OSError:
-            pass
+    for pattern in ("*.json", "*.tmp", ".*.tmp"):
+        for fp in _DISK_CACHE_DIR.glob(pattern):
+            try:
+                fp.unlink()
+                if fp.suffix == ".json":
+                    count += 1
+            except OSError:
+                pass
     return count
 
 

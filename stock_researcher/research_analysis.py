@@ -5,12 +5,13 @@ import math
 import re
 import statistics
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from stock_researcher.research_contracts import (
     EvidenceLedger, Factor, ForecastDistribution, FundSnapshot, FuturesCurve,
     MarketQuote, NewsItem, PriceSeries, Scenario, clamp, finite, now_iso,
-    pct, percentile, safe_float, stable_hash, to_iso,
+    parse_datetime, pct, percentile, safe_float, stable_hash, to_iso,
 )
 
 HORIZON_LABELS: Tuple[Tuple[str, int], ...] = (
@@ -398,8 +399,8 @@ class ResearchAnalyzer:
             reliability, rel_weight = _source_reliability(source)
             event_type, pos_hits, neg_hits = "other", 0, 0
             for category, (pos_words, neg_words) in NEWS_KEYWORDS.items():
-                p = sum(1 for kw in pos_words if kw in text and not _negated(text, text.find(kw)))
-                n = sum(1 for kw in neg_words if kw in text and not _negated(text, text.find(kw)))
+                p = sum(1 for kw in pos_words if _has_active_keyword(text, kw))
+                n = sum(1 for kw in neg_words if _has_active_keyword(text, kw))
                 if p + n > pos_hits + neg_hits:
                     event_type, pos_hits, neg_hits = category, p, n
             strength = clamp((pos_hits - neg_hits) / max(1, pos_hits + neg_hits), -1.0, 1.0)
@@ -428,11 +429,11 @@ class ResearchAnalyzer:
                                   specialized={"news_items": [], "summary": {}})
         # 按时间与重要性排序，同时按时间衰减汇总。
         items.sort(key=lambda x: (x.published_at, x.materiality), reverse=True)
-        now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+        now = datetime.now(timezone.utc)
         weighted_num = weighted_den = 0.0
         for item in items[:30]:
-            dt = __import__("stock_researcher.research_contracts", fromlist=["parse_datetime"]).parse_datetime(item.published_at)
-            days = max(0.0, (now - dt.astimezone(__import__("datetime").timezone.utc)).total_seconds() / 86400) if dt else 3.0
+            dt = parse_datetime(item.published_at)
+            days = max(0.0, (now - dt.astimezone(timezone.utc)).total_seconds() / 86400) if dt else 3.0
             decay = math.exp(-days / 14.0)
             rel = {"official": 1.0, "high": 0.88, "medium": 0.72, "low": 0.45}.get(item.reliability, 0.6)
             w = max(0.02, item.materiality * rel * decay)
@@ -606,8 +607,9 @@ class ResearchAnalyzer:
             n = min(len(ar), len(br))
             if n >= 10:
                 active = [a - b for a, b in zip(ar[-n:], br[-n:])]
-                te = _stdev(active) * math.sqrt(252) * 100
-                info_ratio = _mean(active) / _stdev(active) * math.sqrt(252) if _stdev(active) > 1e-12 else None
+                active_sd = _stdev(active)
+                te = active_sd * math.sqrt(252) * 100
+                info_ratio = _mean(active) / active_sd * math.sqrt(252) if active_sd > 1e-12 else None
                 beta, alpha = _beta_alpha(ar, br)
                 metrics.update({"tracking_error_pct": te, "information_ratio": info_ratio,
                                 "beta": beta, "alpha_annual_pct": alpha,
@@ -802,6 +804,11 @@ def _negated(text: str, start: int) -> bool:
     return any(neg in prefix for neg in NEGATIONS)
 
 
+def _has_active_keyword(text: str, keyword: str) -> bool:
+    pos = text.find(keyword)
+    return pos >= 0 and not _negated(text, pos)
+
+
 def _normalize_title(text: str) -> str:
     return re.sub(r"[\W_]+", "", str(text).lower(), flags=re.UNICODE)
 
@@ -912,9 +919,11 @@ def build_scenarios(forecasts: Sequence[ForecastDistribution],
                     current_price: Optional[float] = None,
                     horizon: str = "1M") -> List[Scenario]:
     """由分布分位数生成熊/基准/牛三情景，概率为区间覆盖权重。"""
-    chosen = next((f for f in forecasts if f.horizon == horizon), None)
-    if chosen is None and forecasts:
-        chosen = forecasts[0]
+    available = [f for f in forecasts if not f.abstain and f.quantiles.get("p05") is not None
+                 and f.quantiles.get("p95") is not None]
+    chosen = next((f for f in available if f.horizon == horizon), None)
+    if chosen is None and available:
+        chosen = available[0]
     if chosen is None:
         return []
     q05 = chosen.quantiles.get("p05")
@@ -1041,20 +1050,29 @@ class EmpiricalForecastEngine:
         weights = [w / wsum for w in weights]
         vals = [targets[i] for i in nearest]
         n_eff = 1.0 / sum(w * w for w in weights) if weights else 0.0
+        q50 = self._weighted_quantile(vals, weights, 50)
         return {
             "n_eff": n_eff, "weights": weights, "values": vals,
             "mean": sum(v * w for v, w in zip(vals, weights)),
-            "median": self._weighted_quantile(vals, weights, 50),
+            "median": q50,
             "q05": self._weighted_quantile(vals, weights, 5),
             "q25": self._weighted_quantile(vals, weights, 25),
-            "q50": self._weighted_quantile(vals, weights, 50),
+            "q50": q50,
             "q75": self._weighted_quantile(vals, weights, 75),
             "q95": self._weighted_quantile(vals, weights, 95),
             "p_up": sum(w for v, w in zip(vals, weights) if v > 0),
         }
 
     def forecast_horizon(self, prices: Sequence[float], label: str, days: int) -> ForecastDistribution:
-        vals = [x for x in finite(prices) if x > 0]
+        vals = finite(prices)
+        if len(vals) != len(prices) or any(x <= 0 for x in vals):
+            return ForecastDistribution(
+                horizon=label, horizon_days=days, direction="neutral",
+                probability_up=0.5, probability_down=0.45, probability_flat=0.05,
+                confidence=0.0, sample_size=0, method="empirical_knn",
+                quality="insufficient", abstain=True,
+                warnings=["价格含非有限值或非正数；拒绝压缩时间轴，预测弃权"],
+            )
         n = len(vals)
         rets = _log_returns(vals[-min(101, n):]) if n >= 2 else []
         daily_vol = _stdev(rets) if len(rets) >= 2 else 0.0
@@ -1073,16 +1091,19 @@ class EmpiricalForecastEngine:
                 quality="insufficient", abstain=True,
                 warnings=["历史样本不足，无法估计该周期分布"],
             )
-        base_up = sum(1 for x in targets if x > 0) / len(targets)
+        # 上涨/震荡/下跌必须互斥；旧实现把小幅正收益同时计入上涨和震荡，
+        # 导致 p_down 被系统性压低、概率不再构成完整分布。
+        base_up = sum(1 for x in targets if x > flat_threshold) / len(targets)
         base_flat = sum(1 for x in targets if abs(x) <= flat_threshold) / len(targets)
-        base_down = max(0.0, 1.0 - base_up - base_flat)
+        base_down = sum(1 for x in targets if x < -flat_threshold) / len(targets)
         global_q = {f"p{q:02d}": self._weighted_quantile(targets, [1.0] * len(targets), q)
                     for q in (5, 25, 50, 75, 95)}
         current = self._features(vals, n - 1)
         local = self._local_stats(feats, targets, current) if current else None
         n_eff = float(local["n_eff"]) if local else 0.0
         shrink = n_eff / (n_eff + 12.0) if n_eff else 0.0
-        p_up_local = float(local.get("p_up", base_up)) if local else base_up
+        p_up_local = (sum(w for v, w in zip(local["values"], local["weights"])
+                          if v > flat_threshold) if local else base_up)
         p_flat_local = (sum(w for v, w in zip(local["values"], local["weights"])
                             if abs(v) <= flat_threshold) if local else base_flat)
         p_up = shrink * p_up_local + (1 - shrink) * base_up
@@ -1169,29 +1190,37 @@ class EmpiricalForecastEngine:
         if n < 80 or days >= n - self.lookback:
             return None, None, None, 0
         eval_count = min(20, max(8, n // 12))
-        start = max(self.lookback + 25, n - days - eval_count)
+        embargo = min(5, max(1, days // 5))
+        start = max(self.lookback + days + embargo + 10, n - days - eval_count)
         eval_times = list(range(start, n - days))
         briers, base_briers = [], []
+        feature_cache: Dict[int, Any] = {}
         for t in eval_times:
-            feats, targets, times = [], [], []
-            for s in range(self.lookback, t - days + 1):
-                feat = self._features(prices, s)
+            feats, targets = [], []
+            # 目标必须在验证原点前已结局，并留出 embargo，避免重叠收益窗口泄漏。
+            for s in range(self.lookback, t - days - embargo + 1):
+                if s not in feature_cache:
+                    feature_cache[s] = self._features(prices, s)
+                feat = feature_cache[s]
                 if feat is None or prices[s] <= 0:
                     continue
                 feats.append(feat)
                 targets.append((prices[s + days] / prices[s] - 1.0) * 100)
-                times.append(s)
             if len(targets) < 10:
                 continue
-            current = self._features(prices, t)
+            if t not in feature_cache:
+                feature_cache[t] = self._features(prices, t)
+            current = feature_cache[t]
             if current is None:
                 continue
             local = self._local_stats(feats, targets, current)
             n_eff = float(local.get("n_eff", 0.0))
             shrink = n_eff / (n_eff + 12.0) if n_eff else 0.0
-            base_up = sum(1 for x in targets if x > 0) / len(targets)
-            p_up = shrink * float(local.get("p_up", base_up)) + (1 - shrink) * base_up
-            outcome = 1.0 if prices[t + days] > prices[t] else 0.0
+            base_up = sum(1 for x in targets if x > flat_threshold) / len(targets)
+            local_up = (sum(w for v, w in zip(local["values"], local["weights"])
+                            if v > flat_threshold) if local else base_up)
+            p_up = shrink * local_up + (1 - shrink) * base_up
+            outcome = 1.0 if (prices[t + days] / prices[t] - 1.0) * 100.0 > flat_threshold else 0.0
             briers.append((p_up - outcome) ** 2)
             base_briers.append((base_up - outcome) ** 2)
         if len(briers) < 8:

@@ -18,7 +18,7 @@ if sys_path not in __import__("sys").path:
 
 from stock_researcher.constants import VERSION, RESEARCH_CAPABILITY_VERSION
 
-EXPECTED = "15.0.0"
+EXPECTED = "17.0.0"
 FRONTMATTER_LIMIT = 6144
 
 
@@ -76,9 +76,11 @@ class TestVersionChain(unittest.TestCase):
     def test_self_check_version_tags_agree(self):
         tag = "v" + ".".join(VERSION.split(".")[:2])
         for rel in ("stock_researcher/ai_analysis_engine.py",
-                    "stock_researcher/prediction_v1100.py",
-                    "stock_researcher/data_multi_source.py"):
+                    "stock_researcher/prediction_v1100.py"):
             self.assertIn(f'"version": "{tag}"', _read(rel), rel)
+        # 多源自检版本从 constants 动态读取，验证运行时结果而不是源码字面量。
+        from stock_researcher.data_multi_source import self_check
+        self.assertEqual(self_check()["version"], tag)
 
 
 class TestSkillHubFormCompliance(unittest.TestCase):
@@ -131,7 +133,7 @@ class TestSkillHubFormCompliance(unittest.TestCase):
 
 
 class TestDependencySplit(unittest.TestCase):
-    """核心零依赖，可选项另放一份清单。"""
+    """核心零依赖；可选项以注释合并到同一清单，减少交付文件数。"""
 
     def test_core_requirements_has_no_package_pins(self):
         core = _read("requirements.txt")
@@ -140,12 +142,34 @@ class TestDependencySplit(unittest.TestCase):
         self.assertEqual(pins, [], f"核心清单里出现了包依赖：{pins}")
 
     def test_optional_requirements_lists_engines(self):
-        opt = _read("requirements-optional.txt")
+        opt = _read("requirements.txt")
         for pkg in ("mcp", "python-docx", "python-pptx", "reportlab"):
             self.assertIn(pkg, opt, pkg)
 
-    def test_optional_file_ships(self):
-        self.assertTrue((ROOT / "requirements-optional.txt").is_file())
+    def test_optional_dependencies_are_commented_only(self):
+        core = _read("requirements.txt")
+        self.assertNotIn("requirements-optional.txt", core)
+        self.assertTrue(all(ln.lstrip().startswith("#") for ln in core.splitlines() if ">=" in ln))
+
+
+class TestPackageLimits(unittest.TestCase):
+    """平台限制：上传候选 ≤200 文件，技能包 ≤200 文件且 ≤3MB。"""
+
+    def test_source_upload_candidate_within_file_limit(self):
+        import clean
+        self.assertLessEqual(clean._source_file_count(), clean.FILE_COUNT_LIMIT)
+
+    def test_skill_members_exclude_git_and_fit_limits(self):
+        import clean
+        members = clean._package_members(clean.SKILL_ONLY_EXCLUDE)
+        self.assertLessEqual(len(members), clean.FILE_COUNT_LIMIT)
+        self.assertLessEqual(sum(p.stat().st_size for _, p in members), clean.SIZE_LIMIT)
+        self.assertFalse(any(rel.startswith(".git/") for rel, _ in members))
+
+    def test_file_count_gate_reports_real_members(self):
+        import clean
+        members = clean._package_members(clean.SKILL_ONLY_EXCLUDE)
+        self.assertIn(str(len(members)), clean._gate_file_count(members))
 
 
 class TestPublishedPackageExclusions(unittest.TestCase):

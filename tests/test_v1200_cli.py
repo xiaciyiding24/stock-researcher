@@ -21,7 +21,7 @@ if str(SCRIPTS) not in sys.path:
 
 from research_hub_cli import main  # noqa: E402
 
-EXPECTED_VERSION = "15.0.0"
+EXPECTED_VERSION = "17.0.0"
 
 
 class TestDoctorOffline(unittest.TestCase):

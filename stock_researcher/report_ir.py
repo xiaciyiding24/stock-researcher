@@ -282,11 +282,24 @@ def _forecast_section(forecasts: List[Any]) -> Section:
             fmt_ratio(item.get("confidence")),
             str(item.get("quality", "")),
         ])
-        provenance.append(
+        validation = item.get("validation") or {}
+        detail = (
             f"{item.get('horizon', '')}：样本 {int(item.get('sample_size') or 0)}、"
             f"有效样本 {fmt_num(item.get('effective_sample_size'), 1)}、"
             f"Brier 技能分 {fmt_num(item.get('skill_score'), 3)}、方法 {item.get('method', '')}"
         )
+        if validation.get("evaluated"):
+            detail += (f"；样本外 {validation.get('evaluated')} 次，"
+                       f"方向准确率 {fmt_ratio(validation.get('direction_accuracy'))}，"
+                       f"幅度MAE {fmt_num(validation.get('magnitude_mae_pct'), 2)}%，"
+                       f"区间覆盖 {fmt_ratio(validation.get('interval_coverage'))}，"
+                       f"稳定性 {fmt_num(item.get('stability_score'), 2)}")
+        playbook = item.get("playbook") or {}
+        if playbook:
+            detail += f"；复核：{playbook.get('confirmation') or playbook.get('action') or '—'}"
+            if playbook.get("invalidation"):
+                detail += f"；失效：{playbook['invalidation']}"
+        provenance.append(detail)
 
     blocks: List[Any] = [
         Table(

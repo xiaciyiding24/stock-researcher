@@ -1,8 +1,8 @@
 {
-  "version": "15.0.0",
-  "research_capability_version": "15.0.0",
+  "version": "17.0.0",
+  "research_capability_version": "17.0.0",
   "mcp_tools": 27,
-  "last_updated": "2026-11-06",
+  "last_updated": "2026-12-23",
   "security_notice": "请使用环境变量配置API密钥（如 DEEPSEEK_API_KEY），不要在此文件中填写任何明文密钥。",
   "data_sources": {
     "stock_price": {
@@ -281,8 +281,8 @@
     }
   },
   "_version_info": {
-    "version": "15.0.0",
-    "release_date": "2026-11-06",
-    "codename": "Research Loop: 批量研究 + 报告差异 + 数据诚实性修复"
+    "version": "17.0.0",
+    "release_date": "2026-12-23",
+    "codename": "Slim Refactor: Module Consolidation + Legacy-Path Compatibility"
   }
 }

@@ -61,7 +61,7 @@ class TestStockReport(unittest.TestCase):
 
     def test_report_structure(self):
         r = self.report
-        self.assertEqual(r.schema_version, "12.0")
+        self.assertEqual(r.schema_version, "16.0")
         self.assertEqual(r.symbol, "600519")
         self.assertIn(r.direction, ("bullish", "bearish", "neutral"))
         self.assertTrue(r.executive_summary)

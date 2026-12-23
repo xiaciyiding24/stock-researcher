@@ -2,8 +2,8 @@
   "name": "stock-researcher",
   "expertType": "agent",
   "agentName": "stock-researcher",
-  "version": "15.0.0",
-  "description": "Comprehensive global investment research toolkit: quantitative analysis and probabilistic forecasting for A-shares, HK/US stocks, funds, ETFs, futures, gold and bonds across 12 global markets. Sector RPS ranking, market regime detection, five-dimension analysis, six legendary-investor council consensus, multi-horizon scenario forecasts, historical pattern matching, earnings report interpretation, AI deep analysis (DeepSeek/OpenAI/Ollama with 11 templates), multi-source data fetching (akshare/Eastmoney API/yfinance/Finnhub), unified research briefs with evidence chains, batch research and report diffing, portfolio research, Word/PPT/PDF export, an MCP Server with 27 tools, and two-way sync with 12 knowledge-base platforms.",
+  "version": "17.0.0",
+  "description": "Global investment research toolkit v17.0: quantitative analysis and probabilistic case-based forecasting for A-shares, Hong Kong and US stocks, funds, ETFs, indices, futures, gold and bonds across 12 global markets. Multi-source data with automatic failover and source/freshness labels, empirical probability forecasts with out-of-sample Brier calibration, batch research, report diffing, portfolio research with HHI concentration, auditable evidence chains, Word/PPT/PDF export, an MCP server with 27 tools, and two-way sync with 12 knowledge-base adapters. Pure-stdlib core with zero dependencies.",
   "author": {
     "name": "skill-of-me",
     "email": "you@example.com"
@@ -17,7 +17,9 @@
     "stock research",
     "global markets",
     "quantitative analysis",
-    "investment forecasting",
+    "probabilistic forecasting",
+    "portfolio research",
+    "evidence chain",
     "knowledge base sync"
   ],
   "displayName": {
@@ -29,8 +31,8 @@
     "zh": "投资研究分析师"
   },
   "displayDescription": {
-    "en": "Global research across 12 markets: multi-source data + probabilistic forecasts + evidence-chained briefs, exportable to Word/PPT/PDF, zero-dependency core.",
-    "zh": "全球12市场投研：多源数据+概率预测+批量对比与简报差异，可导出Word/PPT/PDF，核心零依赖。"
+    "en": "12 global markets in one skill: multi-source data, probabilistic forecasts, batch research & report diff, portfolio research, evidence-chained briefs exportable to Word/PPT/PDF, zero-dependency core.",
+    "zh": "12 个全球市场投研：多源数据 + 概率预测 + 批量对比与简报差异 + 组合研究，可导出 Word/PPT/PDF，核心零依赖。"
   },
   "avatar": "avatars/expert.png",
   "categoryId": "08-FinanceInvestment",

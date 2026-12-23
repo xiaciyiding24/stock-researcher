@@ -183,7 +183,7 @@ class UnifiedScreener:
         导致评分只与成分股数量正相关（大板块恒靠前），与真实行情无关。
         """
         try:
-            from stock_researcher.sector_analysis_sectors import SectorAnalyzer
+            from stock_researcher.sector_analysis import SectorAnalyzer
             analyzer = SectorAnalyzer()
             sector_map = analyzer.get_sector_map(market)
             results = []
@@ -329,7 +329,7 @@ class UnifiedScreener:
 
         # 回退：返回可用板块的代表股
         try:
-            from stock_researcher.sector_analysis_sectors import SectorAnalyzer
+            from stock_researcher.sector_analysis import SectorAnalyzer
             analyzer = SectorAnalyzer()
             sector_map = analyzer.get_sector_map(market)
             stocks = []

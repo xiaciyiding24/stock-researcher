@@ -5,10 +5,15 @@
 Alert System
 """
 
+import hashlib
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime, date
+
+from stock_researcher.tracker_portfolio import _atomic_json, _locked
 
 
 class AlertSystem:
@@ -38,7 +43,9 @@ class AlertSystem:
         if data_dir is None:
             data_dir = Path(__file__).resolve().parents[1] / "data"
         self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
         self.alerts_file = self.data_dir / "alerts_history.json"
+        self._lock = threading.RLock()
         self.alerts = self._load_alerts()
 
     def _load_alerts(self) -> List[Dict]:
@@ -52,9 +59,14 @@ class AlertSystem:
         return []
 
     def _save_alerts(self):
-        """保存警报"""
-        with open(self.alerts_file, "w", encoding="utf-8") as f:
-            json.dump(self.alerts, f, ensure_ascii=False, indent=2)
+        """原子保存警报。"""
+        with self._lock:
+            _atomic_json(self.alerts_file, self.alerts)
+
+    @staticmethod
+    def _stable_id(code: str, alert_type: str, day: str, threshold) -> str:
+        raw = f"{code}:{alert_type}:{day}:{threshold}".encode("utf-8")
+        return "alert-" + hashlib.sha1(raw).hexdigest()[:20]
 
     def create_alert(
         self,
@@ -81,25 +93,39 @@ class AlertSystem:
         Returns:
             Dict: 警报对象
         """
-        alert = {
-            "id": len(self.alerts) + 1,
-            "code": code,
-            "name": name,
-            "type": alert_type,
-            "type_name": self.ALERT_TYPES.get(alert_type, alert_type),
-            "message": message,
-            "current_value": current_value,
-            "threshold": threshold,
-            "action": action or "请关注",
-            "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "date": date.today().strftime("%Y-%m-%d"),
-            "processed": False
-        }
-
-        self.alerts.append(alert)
-        self._save_alerts()
-
-        return alert
+        now = datetime.now()
+        day = now.strftime("%Y-%m-%d")
+        alert_id = self._stable_id(str(code), alert_type, day, threshold)
+        with self._lock, _locked(self.alerts_file.with_suffix(".lock")):
+            self.alerts = self._load_alerts()
+            # 兼容旧整数 ID：按相同业务键去重，不改变其原 ID。
+            for existing in self.alerts:
+                if (existing.get("id") == alert_id or
+                        (str(existing.get("code")) == str(code) and
+                         existing.get("type") == alert_type and
+                         existing.get("date") == day and
+                         existing.get("threshold") == threshold)):
+                    return existing
+            next_int = max((a.get("id") for a in self.alerts
+                            if isinstance(a.get("id"), int)), default=0) + 1
+            alert = {
+                "id": alert_id,
+                "legacy_id": next_int,
+                "code": code,
+                "name": name,
+                "type": alert_type,
+                "type_name": self.ALERT_TYPES.get(alert_type, alert_type),
+                "message": message,
+                "current_value": current_value,
+                "threshold": threshold,
+                "action": action or "请关注",
+                "time": now.strftime("%Y-%m-%d %H:%M"),
+                "date": day,
+                "processed": False,
+            }
+            self.alerts.append(alert)
+            self._save_alerts()
+            return alert
 
     def check_price_breakout(self, code: str, name: str, current_price: float,
                              bb_upper: float, bb_lower: float, prev_price: float = None) -> Optional[Dict]:
@@ -283,7 +309,10 @@ class AlertSystem:
 
         recent = []
         for alert in reversed(self.alerts):
-            alert_time = datetime.strptime(alert["time"], "%Y-%m-%d %H:%M")
+            try:
+                alert_time = datetime.strptime(alert["time"], "%Y-%m-%d %H:%M")
+            except (KeyError, TypeError, ValueError):
+                continue
             if alert_time >= cutoff_time:
                 recent.append(alert)
 
@@ -293,19 +322,26 @@ class AlertSystem:
         """获取未处理的警报"""
         return [a for a in self.alerts if not a.get("processed", False)]
 
-    def mark_processed(self, alert_id: int):
-        """标记警报为已处理"""
-        for alert in self.alerts:
-            if alert["id"] == alert_id:
-                alert["processed"] = True
-                alert["processed_time"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-                break
-        self._save_alerts()
+    def mark_processed(self, alert_id) -> bool:
+        """标记已处理，兼容整数旧 ID 和稳定字符串 ID。"""
+        with self._lock, _locked(self.alerts_file.with_suffix(".lock")):
+            self.alerts = self._load_alerts()
+            changed = False
+            for alert in self.alerts:
+                if alert.get("id") == alert_id or alert.get("legacy_id") == alert_id:
+                    alert["processed"] = True
+                    alert["processed_time"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    changed = True
+                    break
+            if changed:
+                self._save_alerts()
+            return changed
 
     def clear_old_alerts(self, days: int = 30):
         """清除旧警报"""
         from datetime import timedelta
         cutoff_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
-        self.alerts = [a for a in self.alerts if a.get("date", "") >= cutoff_date]
+        with self._lock, _locked(self.alerts_file.with_suffix(".lock")):
+            self.alerts = [a for a in self._load_alerts() if a.get("date", "") >= cutoff_date]
         self._save_alerts()

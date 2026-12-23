@@ -34,6 +34,32 @@ _DIRECTION_CN = {"bullish": "偏多", "bearish": "偏空", "neutral": "中性"}
 _SYMBOL_SPLIT = re.compile(r"[,，;；\s]+")
 
 
+def _avg(values: Sequence[float]) -> Optional[float]:
+    return round(sum(values) / len(values), 4) if values else None
+
+
+def _clamp_workers(value: Any, default: int = 3) -> int:
+    try:
+        return max(1, min(8, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _run_indexed(items: Sequence[Any], max_workers: int, fn: Any) -> List[Any]:
+    """按输入顺序返回单标的处理结果；单元素或单线程时直接串行。"""
+    items = list(items)
+    if not items:
+        return []
+    if len(items) == 1 or max_workers == 1:
+        return [fn(item) for item in items]
+    rows: List[Any] = [None] * len(items)
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as pool:
+        futures = {pool.submit(fn, item): idx for idx, item in enumerate(items)}
+        for future in as_completed(futures):
+            rows[futures[future]] = future.result()
+    return rows
+
+
 def parse_symbols(value: Any) -> List[str]:
     """把 ``"600519, hk:00700\\nAAPL"`` 或列表归一成去重后的代码列表。
 
@@ -104,22 +130,40 @@ def load_report(path: Any) -> Dict[str, Any]:
     return payload
 
 
-def _forecast_rows(report: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    out: Dict[str, Dict[str, Any]] = {}
+def _parse_forecast_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "probability_up": safe_float(item.get("probability_up"), None),
+        "probability_down": safe_float(item.get("probability_down"), None),
+        "probability_flat": safe_float(item.get("probability_flat"), None),
+        "median_return_pct": safe_float(item.get("median_return_pct"), None),
+        "confidence": safe_float(item.get("confidence"), None),
+        "skill_score": safe_float(item.get("skill_score"), None),
+        "stability_score": safe_float(item.get("stability_score"), None),
+        "abstain": bool(item.get("abstain")),
+        "quality": str(item.get("quality") or ""),
+    }
+
+
+def _iter_forecast_items(report: Dict[str, Any]):
     for item in report.get("forecasts") or []:
         if not isinstance(item, dict):
             continue
         horizon = str(item.get("horizon") or "").strip()
-        if not horizon:
-            continue
-        out[horizon] = {
-            "probability_up": safe_float(item.get("probability_up"), None),
-            "median_return_pct": safe_float(item.get("median_return_pct"), None),
-            "confidence": safe_float(item.get("confidence"), None),
-            "abstain": bool(item.get("abstain")),
-            "quality": str(item.get("quality") or ""),
-        }
-    return out
+        if horizon:
+            yield horizon, item
+
+
+def _forecast_rows(report: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    return {horizon: _parse_forecast_item(item)
+            for horizon, item in _iter_forecast_items(report)}
+
+
+def _forecast_row(report: Dict[str, Any], target: str) -> Dict[str, Any]:
+    chosen: Optional[Dict[str, Any]] = None
+    for horizon, item in _iter_forecast_items(report):
+        if horizon == target:
+            chosen = _parse_forecast_item(item)
+    return chosen or {}
 
 
 def _factor_scores(report: Dict[str, Any]) -> Dict[str, Optional[float]]:
@@ -146,7 +190,7 @@ def _row_from_report(symbol: str, report: Any) -> "BatchRow":
     data = _report_dict(report)
     asset = data.get("asset_analysis") or {}
     quality = data.get("data_quality") or {}
-    forecast_1m = _forecast_rows(data).get("1M") or {}
+    forecast_1m = _forecast_row(data, "1M")
     return BatchRow(
         symbol=str(data.get("symbol") or symbol),
         name=str(data.get("name") or ""),
@@ -159,7 +203,11 @@ def _row_from_report(symbol: str, report: Any) -> "BatchRow":
         quality_score=safe_float(quality.get("score"), None),
         freshness=str(quality.get("freshness") or ""),
         probability_up_1m=forecast_1m.get("probability_up"),
+        probability_down_1m=forecast_1m.get("probability_down"),
+        probability_flat_1m=forecast_1m.get("probability_flat"),
         median_return_1m=forecast_1m.get("median_return_pct"),
+        skill_1m=forecast_1m.get("skill_score"),
+        stability_1m=forecast_1m.get("stability_score"),
         abstain_1m=forecast_1m.get("abstain"),
         run_id=str(data.get("run_id") or ""),
     )
@@ -180,7 +228,11 @@ class BatchRow:
     quality_score: Optional[float] = None
     freshness: str = ""
     probability_up_1m: Optional[float] = None
+    probability_down_1m: Optional[float] = None
+    probability_flat_1m: Optional[float] = None
     median_return_1m: Optional[float] = None
+    skill_1m: Optional[float] = None
+    stability_1m: Optional[float] = None
     abstain_1m: Optional[bool] = None
     run_id: str = ""
     error: str = ""
@@ -212,6 +264,33 @@ def _summarize(rows: Sequence[BatchRow], min_quality: str) -> Dict[str, Any]:
         return {"symbol": row.symbol, "name": row.name, "score": row.score,
                 "direction": row.direction}
 
+    valid_forecasts = [r for r in ok if not r.abstain_1m and r.probability_up_1m is not None]
+    up_avg = _avg([r.probability_up_1m for r in valid_forecasts])
+    down_avg = _avg([r.probability_down_1m for r in valid_forecasts if r.probability_down_1m is not None])
+    flat_avg = _avg([r.probability_flat_1m for r in valid_forecasts if r.probability_flat_1m is not None])
+    median_avg = _avg([r.median_return_1m for r in valid_forecasts if r.median_return_1m is not None])
+    skill_avg = _avg([r.skill_1m for r in valid_forecasts if r.skill_1m is not None])
+    stability_avg = _avg([r.stability_1m for r in valid_forecasts if r.stability_1m is not None])
+    directional = directions["bullish"] + directions["bearish"]
+    breadth = round(directions["bullish"] / directional, 4) if directional else None
+    if len(scores) >= 2:
+        mean_score = sum(scores) / len(scores)
+        dispersion = round((sum((x - mean_score) ** 2 for x in scores) / len(scores)) ** 0.5, 2)
+    else:
+        dispersion = None
+    insights = []
+    if valid_forecasts:
+        insights.append(f"1M 有效预测覆盖 {len(valid_forecasts)}/{len(ok)}；上涨概率均值 {up_avg:.0%}，"
+                        f"下跌概率均值 {down_avg or 0:.0%}，中位收益均值 {median_avg or 0:+.2f}%。")
+    if breadth is not None:
+        label = "偏多" if breadth > 0.55 else "偏空" if breadth < 0.45 else "分化"
+        insights.append(f"方向宽度 {label}：偏多占方向明确标的 {breadth:.0%}；宽度不是收益保证。")
+    if dispersion is not None and dispersion >= 15:
+        insights.append(f"评分离散度 {dispersion:.1f}，标的表现分化明显，宜按行业/资产类型分层复核。")
+    quality_covered = sum(quality_counts.get(k, 0) for k in ("actual", "derived"))
+    if ok and quality_covered / len(ok) < 0.8:
+        insights.append("实际/派生数据覆盖不足 80%，群体结论需降权并优先修复数据源。")
+
     return {
         "total": len(rows),
         "ok": len(ok),
@@ -219,6 +298,15 @@ def _summarize(rows: Sequence[BatchRow], min_quality: str) -> Dict[str, Any]:
         "direction_counts": directions,
         "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
         "avg_confidence": round(sum(confs) / len(confs), 4) if confs else None,
+        "score_dispersion": dispersion,
+        "directional_breadth_pct": breadth,
+        "forecast_1m": {
+            "valid_count": len(valid_forecasts), "coverage": round(len(valid_forecasts) / len(ok), 4) if ok else 0.0,
+            "avg_probability_up": up_avg, "avg_probability_down": down_avg,
+            "avg_probability_flat": flat_avg, "avg_median_return_pct": median_avg,
+            "avg_skill_score": skill_avg, "avg_stability_score": stability_avg,
+        },
+        "market_insights": insights,
         "quality_counts": quality_counts,
         "top": brief(ranked[0]) if ranked else None,
         "bottom": brief(ranked[-1]) if ranked else None,
@@ -302,6 +390,23 @@ class BatchResult:
                 f"| {idx} | {row.symbol} | {row.name or '—'} | {score} | {direction} | "
                 f"{conf} | {quality} | {up} | {median} | 成功 |")
         lines.append("")
+        lines.append("## 市场表现与预测分布")
+        forecast = s.get("forecast_1m") or {}
+        if forecast.get("valid_count"):
+            lines.append(
+                f"- 1M 有效覆盖：{forecast.get('valid_count')}/{s.get('ok', 0)}；"
+                f"上涨/下跌/震荡概率均值：{forecast.get('avg_probability_up') or 0:.0%} / "
+                f"{forecast.get('avg_probability_down') or 0:.0%} / {forecast.get('avg_probability_flat') or 0:.0%}；"
+                f"中位收益均值 {forecast.get('avg_median_return_pct') or 0:+.2f}%。"
+            )
+            if forecast.get("avg_skill_score") is not None:
+                lines.append(f"- 样本外技能均值 {forecast['avg_skill_score']:+.3f}；"
+                             f"稳定性均值 {forecast.get('avg_stability_score') or 0:.2f}。")
+        if s.get("score_dispersion") is not None:
+            lines.append(f"- 评分离散度：{s['score_dispersion']:.2f}。")
+        for insight in s.get("market_insights") or []:
+            lines.append(f"- {insight}")
+        lines.append("")
         lines.append("## 汇总")
         counts = s.get("direction_counts") or {}
         lines.append(f"- 方向分布：偏多 {counts.get('bullish', 0)} / "
@@ -339,10 +444,7 @@ class BatchResearcher:
     def __init__(self, hub: Optional[ResearchHub] = None,
                  max_workers: int = 3) -> None:
         self.hub = hub or ResearchHub()
-        try:
-            self.max_workers = max(1, min(8, int(max_workers)))
-        except (TypeError, ValueError):
-            self.max_workers = 3
+        self.max_workers = _clamp_workers(max_workers)
 
     def run(self, symbols: Any, min_quality: str = "",
             **analyze_kwargs: Any) -> BatchResult:
@@ -356,21 +458,10 @@ class BatchResearcher:
         if gate and gate not in GATE_CHOICES:
             raise ValueError("min_quality 只能是 %s" % "/".join(GATE_CHOICES))
 
-        rows: List[Optional[BatchRow]] = [None] * len(items)
-        if len(items) == 1 or self.max_workers == 1:
-            for idx, symbol in enumerate(items):
-                rows[idx] = self._one(symbol, analyze_kwargs)
-        else:
-            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(items))) as pool:
-                futures = {pool.submit(self._one, symbol, analyze_kwargs): idx
-                           for idx, symbol in enumerate(items)}
-                for future in as_completed(futures):
-                    rows[futures[future]] = future.result()
-
-        result = BatchResult(
-            rows=[row for row in rows if row is not None],
-            min_quality=gate,
-        )
+        rows = _run_indexed(items, self.max_workers,
+                            lambda symbol: self._one(symbol, analyze_kwargs))
+        result = BatchResult(rows=[row for row in rows if row is not None],
+                             min_quality=gate)
         result.summary = _summarize(result.rows, gate)
         return result
 

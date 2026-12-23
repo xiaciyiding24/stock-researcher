@@ -218,12 +218,12 @@ class VoiceResearchChat:
                         f"五日上涨概率{mc.get('up', 0):.0%}，"
                         f"综合评分{r.get('score', {}).get('total', 0):.0f}。")
             if intent == "sector_ranking":
-                from stock_researcher.sector_analysis_relative_strength import rps_ranking, SectorRelativeStrength
+                from stock_researcher.sector_analysis import rps_ranking, SectorRelativeStrength
                 return SectorRelativeStrength.format_ranking(
                     rps_ranking(market=cmd.get("params", {}).get("market", "cn")),
                     market=cmd.get("params", {}).get("market", "cn"))
             if intent == "index_regime":
-                from stock_researcher.index_analysis_market_regime import MarketRegimeClassifier
+                from stock_researcher.index_analysis import MarketRegimeClassifier
                 return MarketRegimeClassifier.format(
                     MarketRegimeClassifier().classify(cmd.get("code") or "sh000001"))
             if intent == "scenario":
@@ -231,7 +231,7 @@ class VoiceResearchChat:
                 eng = MacroScenarioEngine()
                 return MacroScenarioEngine.format(eng.analyze(0.08, 0.20, None))
             if intent == "topdown":
-                from stock_researcher.analysis_top_down import TopDownReport
+                from stock_researcher.analysis import TopDownReport
                 return TopDownReport.format(
                     TopDownReport().build(market=cmd.get("params", {}).get("market", "cn")))
             if intent == "quant_check" and cmd.get("code"):
@@ -307,8 +307,7 @@ class VoiceResearchChat:
                 if _sp not in sys.path:
                     sys.path.insert(0, _sp)
                 from stock_predict import fetch_quote_kline
-                from stock_researcher.agents_master_input import MasterInput
-                from stock_researcher.agents_master_council import MasterCouncil
+                from stock_researcher.agents import MasterInput, MasterCouncil
                 q, kl = fetch_quote_kline(cmd["code"], silent=True, days=250)
                 if not q or "error" in q:
                     return f"圆桌失败：{(q or {}).get('error', '行情获取失败')}"

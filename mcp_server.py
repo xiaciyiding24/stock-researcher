@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-stock-researcher MCP Server v11.0 kernel + v15 capability layer (27 tools)
+stock-researcher MCP Server v11.0 kernel + v16 capability layer (27 tools)
 ===================================
+
+v16.0：research_brief 默认启用案例预测，并支持 regime / track / client_id；
+输出样本外验证、相似案例与条件化复核计划，工具总数保持 27。
 
 🆕 v15.0 新增 1 工具（26 → 27）：
   - research_portfolio     组合级研究（多持仓加权聚合/集中度/风险标记）
@@ -123,10 +126,10 @@ data_multi_source = _safe_import("stock_researcher.data_multi_source", [
 ai_analysis_engine = _safe_import("stock_researcher.ai_analysis_engine", [
     "get_engine", "analyze", "self_check", "LLMConfig",
 ])
-agents_master_council = _safe_import("stock_researcher.agents_master_council", [
+agents_master_council = _safe_import("stock_researcher.agents", [
     "MasterCouncil", "CouncilReport", "quick_master_council",
 ])
-agents_master_input = _safe_import("stock_researcher.agents_master_input", [
+agents_master_input = _safe_import("stock_researcher.agents", [
     "MasterInput",
 ])
 core_analyzer = _safe_import("stock_researcher.core_analyzer", [
@@ -161,7 +164,7 @@ constants = _safe_import("stock_researcher.constants", [
 
 server = FastMCP("stock-researcher")
 
-VERSION = "15.0.0"
+VERSION = "17.0.0"
 
 def _bounded_json(obj: Dict[str, Any], limit: int = 8000) -> str:
     """输出可解析且不超过 limit 的 JSON。
@@ -1401,7 +1404,8 @@ async def research_brief(symbol: str = "", question: str = "",
                          include_flow: bool = True,
                          include_fundamentals: bool = True,
                          futures_contracts: str = "", spot_price: str = "",
-                         output_format: str = "json") -> str:
+                         output_format: str = "json", regime: str = "unknown",
+                         track: bool = False, client_id: str = "") -> str:
     """一键统一研究：实时/历史数据 + 新闻/资金/基本面 + 多资产分析 + 概率区间 + 证据链。
 
     Args:
@@ -1415,6 +1419,9 @@ async def research_brief(symbol: str = "", question: str = "",
             留空则不建曲线——基差/展期结论不会因为没传合约而凭空出现
         spot_price: 现货价格，配合 futures_contracts 才能算基差
         output_format: json 或 markdown
+        regime: 市场体制标签（unknown/bull/bear/range），用于案例匹配
+        track: 是否将未弃权预测写入本地跟踪账本
+        client_id: 可选安全客户标识，用于记录研究行为事件
     """
     try:
         Hub = research_hub_module.get("ResearchHub")
@@ -1428,13 +1435,22 @@ async def research_brief(symbol: str = "", question: str = "",
             except ValueError:
                 return json.dumps({"status": "error", "error": "spot_price 必须是数字"},
                                   ensure_ascii=False)
+        tracker = None
+        behavior = None
+        if track:
+            from stock_researcher.evolution_prediction_tracker import PredictionTracker
+            tracker = PredictionTracker()
+        if client_id:
+            from stock_researcher.advisor import UserBehaviorTracker
+            behavior = UserBehaviorTracker()
         report = await asyncio.to_thread(
-            Hub().analyze, symbol, question=question,
+            Hub(tracker=tracker, behavior_analytics=behavior).analyze, symbol, question=question,
             asset_type=asset_type or None, market=market or None,
             history_days=int(days), include_news=bool(include_news),
             include_flow=bool(include_flow),
             include_fundamentals=bool(include_fundamentals),
             futures_contracts=contracts or None, spot_price=spot,
+            regime=regime or "unknown", track=bool(track), client_id=client_id,
         )
         if output_format.lower() == "markdown":
             return _clip_text(Hub.to_markdown(report))

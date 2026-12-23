@@ -973,7 +973,7 @@ def self_check() -> Dict[str, Any]:
     engine = get_engine()
     status = engine.status()
     return {
-        "version": "v15.0",
+        "version": "v17.0",
         "AIAnalysisEngine": "OK",
         "provider": status["provider"],
         "model": status["model"],

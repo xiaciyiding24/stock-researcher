@@ -42,6 +42,13 @@ class HeavyLibBlocker:
                 return self
         return None
 
+    def find_spec(self, fullname, path=None, target=None):
+        # Python 3.12+ 已移除了 find_module 导入协议；只实现旧钩子会让屏蔽失效。
+        for b in self.BLOCKED:
+            if fullname == b or fullname.startswith(b + ".") or fullname.startswith(b + "_"):
+                raise ImportError("blocked " + fullname)
+        return None
+
     def load_module(self, name):
         raise ImportError("blocked " + name)
 

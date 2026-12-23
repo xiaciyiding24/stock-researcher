@@ -5,19 +5,23 @@
 （根目录/二级目录/文件，二级目录内不得再有子目录）、解压后总大小 ≤ 3MB。
 
 用法：
-  python clean.py --dry-run    # 只列出问题项（推荐先跑）
-  python clean.py --zip        # 出技能包 zip（源码树只读，产物与暂存都在包外）
-  python clean.py --full       # 删二进制/__pycache__/.pytest_cache/运行时缓存目录
-                               # + 三级及以上嵌套目录兜底删除
-  python clean.py --binary     # 只删已知二进制文件
+  python clean.py --dry-run        # 只列出问题项（推荐先跑）
+  python clean.py --zip            # 出技能包 zip（源码树只读，产物与暂存都在包外）
+  python clean.py --upload-text    # 把技能包 zip 展开成纯文本上传目录（禁用 zip 时使用）
+  python clean.py --bundle         # 把技能包 zip 转成单个纯文本 base64 清单文件
+  python clean.py --verify-upload DIR  # 按平台规则校验待上传目录/单文件
+  python clean.py --full           # 删二进制/__pycache__/.pytest_cache/运行时缓存目录
+                                   # + 三级及以上嵌套目录兜底删除
+  python clean.py --binary         # 只删已知二进制文件
 
 注意：
   - 清理后不要再执行任何 import 项目代码的命令（会重新生成 .pyc）；
     必要验证请加 PYTHONDONTWRITEBYTECODE=1
   - 测试请走 runtests.py（自带 PYTHONDONTWRITEBYTECODE=1）
-  - --zip 绝不对源码树做任何删除
+  - --zip/--upload-text/--bundle 绝不对源码树做任何删除
 """
 import argparse
+import json
 import os
 import re
 import shutil
@@ -31,8 +35,9 @@ SKILL_DIR = Path(__file__).resolve().parent
 
 # 上传限制：解压后总大小 ≤ 3MB
 SIZE_LIMIT = 3 * 1024 * 1024
-# 上传限制：整目录文件数 ≤ 200（平台按源目录计数，tests/ 也算在内）
-FILE_COUNT_LIMIT = 200
+# 上传限制：文件数必须「低于 200」个（即 ≤ 199），且禁止任何二进制文件（含 .zip 容器自身）；
+# 平台按待上传目录/文件集计数，tests/ 与构建脚本若一并上传也算在内。
+FILE_COUNT_LIMIT = 199
 
 # 运行时缓存目录（整目录删除，运行时自动重建）
 RUNTIME_DIRS = [
@@ -53,6 +58,47 @@ BINARY_EXTS = {
     ".pptx", ".exe", ".bin", ".onnx", ".pyc", ".pyo", ".pyd", ".7z", ".rar",
 }
 
+# 允许上传的纯文本扩展名（无扩展名文件一律不放行，平台会按文件名拒收）
+TEXT_EXTS = {".py", ".md", ".json", ".txt", ".yml", ".yaml",
+             ".ini", ".cfg", ".csv", ".toml", ".sh"}
+# 平台按文件名拒收：.gitignore 在 pathlib 里后缀为空，能绕过扩展名白名单；
+# LICENSE 无扩展名，同样报「不允许的文件类型」。源码树保留，交付/上传集里剔除。
+DISALLOWED_NAMES = {".gitignore", "license"}  # 与 name.lower() 比较，须全小写
+# 二进制文件头特征：即使扩展名伪装成 .py/.txt 也拦下
+BINARY_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"%PDF-",
+                 b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
+                 b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe")
+
+
+def _is_text_file(path: Path) -> tuple:
+    """判定是否为平台可接收的纯文本文件，返回 (是否通过, 原因)。"""
+    if path.name.lower() in DISALLOWED_NAMES:
+        return False, "不允许的文件类型"
+    if path.suffix.lower() in BINARY_EXTS:
+        return False, "二进制扩展名"
+    if path.suffix.lower() not in TEXT_EXTS:
+        return False, "非白名单文本扩展名"
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        return False, f"读取失败: {exc}"
+    return _is_text_bytes(raw)
+
+
+def _is_text_bytes(raw: bytes) -> tuple:
+    """按内容判定纯文本：合法 UTF-8 + 无 NUL + 无二进制魔数。"""
+    if not raw:
+        return True, "空文本"
+    if raw.startswith(BINARY_MAGICS):
+        return False, "二进制文件头"
+    if b"\x00" in raw:
+        return False, "含 NUL 字节"
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, "非 UTF-8 编码"
+    return True, "UTF-8 文本"
+
 # 出包产物落点（包外目录，避免和源码树混在一起）
 ZIP_OUT_DIR = Path(r"D:\claude 开发\专家包")
 
@@ -71,7 +117,7 @@ SECURITY_EXCLUDE = (
 
 # 技能包（SkillHub 上传路径）额外剔除：开发/构建脚本 + 专家包专属件
 SKILL_ONLY_EXCLUDE = (
-    "tests", "runtests.py", "pytest.ini", "clean.py",
+    "tests", "runtests.py", "clean.py", ".git", "dist",
     "build_expert_package.py", ".codebuddy-plugin", "agents",
 )
 
@@ -113,6 +159,8 @@ def _package_members(extra_exclude=()):
         rel = _rel(f.relative_to(SKILL_DIR))
         if _excluded(rel, extra_exclude):
             continue
+        if f.name.lower() in DISALLOWED_NAMES:
+            continue
         if f.suffix.lower() in BINARY_EXTS or rel.endswith((".pyc", ".pyo")):
             continue
         out.append((rel, f))
@@ -121,8 +169,10 @@ def _package_members(extra_exclude=()):
 
 
 def _scan_binary() -> list:
+    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "data", "dist"}
     return [f for f in SKILL_DIR.rglob("*")
-            if f.is_file() and f.suffix.lower() in BINARY_EXTS]
+            if f.is_file() and f.suffix.lower() in BINARY_EXTS
+            and not any(part in ignored for part in f.relative_to(SKILL_DIR).parts)]
 
 
 def _scan_pycache() -> list:
@@ -144,6 +194,8 @@ def _scan_deep_dirs() -> list:
         if not d.is_dir():
             continue
         rel = d.relative_to(SKILL_DIR)
+        if rel.parts and rel.parts[0] in {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "dist"}:
+            continue  # VCS/缓存绝不参与兜底删除
         if rel.parts and rel.parts[0] in KEEP_IN_SOURCE_TREE:
             continue  # 保留目录（如 data/evolution 校准历史）不参与兜底删除
         if len(rel.parts) >= 2:
@@ -157,8 +209,19 @@ def _scan_deep_dirs() -> list:
     return top
 
 
+def _source_files():
+    """上传候选源文件：排除 VCS、字节码与运行时目录，保留 tests/ 和构建脚本。"""
+    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "data", "dist"}
+    for f in SKILL_DIR.rglob("*"):
+        if not f.is_file() or any(part in ignored for part in f.relative_to(SKILL_DIR).parts):
+            continue
+        if f.suffix in (".pyc", ".pyo") or f.name.lower() in DISALLOWED_NAMES:
+            continue
+        yield f
+
+
 def _package_size() -> int:
-    return sum(f.stat().st_size for f in SKILL_DIR.rglob("*") if f.is_file())
+    return sum(f.stat().st_size for f in _source_files())
 
 
 def _skill_meta():
@@ -181,11 +244,8 @@ def _skill_frontmatter_bytes() -> int:
 
 
 def _source_file_count() -> int:
-    """平台按整个源目录计数：tests/、构建脚本都算，只排除字节码缓存。"""
-    return sum(1 for p in SKILL_DIR.rglob("*")
-               if p.is_file()
-               and "__pycache__" not in p.parts
-               and p.suffix not in (".pyc", ".pyo"))
+    """平台按上传候选计数：tests/、构建脚本算，VCS/运行时/字节码不算。"""
+    return sum(1 for _ in _source_files())
 
 
 def dry_run():
@@ -202,18 +262,21 @@ def dry_run():
     for d in _scan_deep_dirs():
         print(f"  {d.relative_to(SKILL_DIR)}/")
     size = _package_size()
-    flag = "⚠️ 超限！" if size > SIZE_LIMIT else "✅"
-    print(f"== 源码树总大小 == {size} 字节 / 限制 {SIZE_LIMIT} {flag}")
+    print(f"== 源码候选大小（含 tests/，不含 .git/运行时，仅参考） == {size} 字节")
+    print("   若平台禁传二进制 zip，请运行 python clean.py --upload-text 展开为纯文本目录。")
     n_files = _source_file_count()
-    print(f"== 源目录文件数 == {n_files} 个 / 限制 {FILE_COUNT_LIMIT} "
-          f"{'✅' if n_files <= FILE_COUNT_LIMIT else '⚠️ 超限！平台会拒收'}")
+    print(f"== 上传候选源文件数（含 tests/，不含 .git/运行时) == {n_files} 个 / 须低于 {FILE_COUNT_LIMIT + 1} "
+          f"{'✅' if n_files <= FILE_COUNT_LIMIT else '⚠️ 超限！直接上传源目录会被拒收'}")
     print("== v13 上架剔除清单（源码树保留，交付包不含）==")
     for rel in SECURITY_EXCLUDE:
         exists = (SKILL_DIR / rel).exists()
         print(f"  {'存在→已剔除' if exists else '不存在'}  {rel}")
-    pkg_size = sum(p.stat().st_size for _, p in _package_members(SKILL_ONLY_EXCLUDE))
+    pkg_members = _package_members(SKILL_ONLY_EXCLUDE)
+    pkg_size = sum(p.stat().st_size for _, p in pkg_members)
     print(f"== 技能包（剔除后）大小 == {pkg_size} 字节 / 限制 {SIZE_LIMIT} "
           f"{'✅' if pkg_size <= SIZE_LIMIT else '⚠️ 超限！'}")
+    print(f"== 技能包（剔除后）文件数 == {len(pkg_members)} 个 / 须低于 {FILE_COUNT_LIMIT + 1} "
+          f"{'✅' if len(pkg_members) <= FILE_COUNT_LIMIT else '⚠️ 超限！'}")
     fm_bytes = _skill_frontmatter_bytes()
     print(f"== SKILL.md frontmatter == {fm_bytes} B "
           f"{'✅' if fm_bytes <= 6144 else '⚠️ 超 6KB，市场解析正文会失败'}")
@@ -280,6 +343,12 @@ def _gate_size(members):
     total = sum(p.stat().st_size for _, p in members)
     assert total <= SIZE_LIMIT, f"解压后 {total} B 超过 {SIZE_LIMIT} B"
     return f"{total} B / {SIZE_LIMIT} B"
+
+
+def _gate_file_count(members):
+    assert len(members) <= FILE_COUNT_LIMIT, (
+        f"技能包 {len(members)} 个文件超过平台上限 {FILE_COUNT_LIMIT}")
+    return f"{len(members)} / {FILE_COUNT_LIMIT}"
 
 
 def _gate_security(members):
@@ -369,20 +438,177 @@ def _gate_smoke(staging_top: Path) -> str:
     return smoke.stdout.strip().splitlines()[-1]
 
 
+# ── 纯文本上传转换（平台禁止二进制 .zip，且文件数须 < 200）─────────────────
+def _default_skill_zip() -> Path:
+    name, version = _skill_meta()
+    return SKILL_DIR / "dist" / f"{name}-skill-{version}.zip"
+
+
+def _read_skill_zip(zip_in: Path = None) -> tuple:
+    """读取技能包 zip 内全部文本成员，返回 [(相对路径, UTF-8 文本)]。"""
+    zip_path = Path(zip_in).expanduser() if zip_in else _default_skill_zip()
+    if not zip_path.is_file():
+        raise FileNotFoundError(f"找不到技能包 zip：{zip_path}；请先运行 python clean.py --zip")
+    name, _ = _skill_meta()
+    prefix = name + "/"
+    members = []
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = _rel(info.filename)
+            if rel.startswith(prefix):
+                rel = rel[len(prefix):]
+            parts = rel.split("/")
+            if any(p in {"__pycache__", ".pytest_cache", "__MACOSX", ".git"}
+                   or p.endswith(".pyc") for p in parts):
+                continue
+            if parts[-1].lower() in DISALLOWED_NAMES:
+                continue
+            if len(parts) > 2:
+                raise AssertionError(f"zip 内目录超过两级：{rel}")
+            raw = zf.read(info)
+            ok, why = _is_text_bytes(raw)
+            assert ok, f"zip 内存在二进制成员 {rel}：{why}"
+            members.append((rel, raw.decode("utf-8")))
+    return zip_path, members
+
+
+def verify_upload_dir(target: Path, name: str = None) -> list:
+    """按上传平台公开规则校验待上传目录（或单个文本文件）。失败抛 AssertionError。"""
+    target = Path(target).expanduser()
+    assert target.exists(), f"待上传目标不存在：{target}"
+    checks = []
+    if target.is_file():
+        ok, why = _is_text_file(target)
+        assert ok, f"单文件 {target.name} 不是允许的纯文本：{why}"
+        size = target.stat().st_size
+        assert size <= SIZE_LIMIT, f"单文件 {size} B 超过 {SIZE_LIMIT} B"
+        checks.append(("类型", f"纯文本（{why}）"))
+        checks.append(("文件数", f"1 / < {FILE_COUNT_LIMIT + 1}"))
+        checks.append(("体积", f"{size} B / {SIZE_LIMIT} B"))
+        return checks
+
+    files = sorted(p for p in target.rglob("*") if p.is_file())
+    assert files, f"目录为空：{target}"
+    assert len(files) <= FILE_COUNT_LIMIT, (
+        f"文件数 {len(files)} 未低于 {FILE_COUNT_LIMIT + 1}（须 ≤ {FILE_COUNT_LIMIT}）")
+    checks.append(("文件数", f"{len(files)} / < {FILE_COUNT_LIMIT + 1}"))
+
+    total = sum(p.stat().st_size for p in files)
+    assert total <= SIZE_LIMIT, f"总大小 {total} B 超过 {SIZE_LIMIT} B"
+    checks.append(("解压/展开后体积", f"{total} B / {SIZE_LIMIT} B"))
+
+    bad = [(str(p.relative_to(target)), _is_text_file(p)[1])
+           for p in files if not _is_text_file(p)[0]]
+    assert not bad, f"含非纯文本文件：{bad[:5]}"
+    checks.append(("无二进制文件", f"{len(files)} 个全部 UTF-8 纯文本"))
+
+    rels = {_rel(p.relative_to(target)) for p in files}
+    if name is None:
+        roots = {p.relative_to(target).parts[0] for p in files}
+        if len(roots) == 1 and not any(len(p.relative_to(target).parts) == 1 for p in files):
+            name = next(iter(roots))  # 单一顶层技能目录：按包内相对根计算层级
+    base = target / name if name and (target / name).is_dir() else target
+    deep = [str(p.relative_to(base)) for p in files
+            if len(p.relative_to(base).parts) > 2]
+    assert not deep, f"超过两级目录：{deep[:5]}"
+    checks.append(("目录层级", "最深两级"))
+
+    if name:
+        roots = {rel.split("/")[0] for rel in rels}
+        assert roots == {name}, f"顶层应仅含 {name}/，实际：{roots}"
+        assert f"{name}/SKILL.md" in rels, "缺少 SKILL.md 入口"
+        checks.append(("入口结构", f"{name}/SKILL.md"))
+        leaked = [rel for rel in SECURITY_EXCLUDE if f"{name}/{rel}" in rels]
+        assert not leaked, f"混入安全剔除清单：{leaked}"
+        checks.append(("安全剔除", f"{len(SECURITY_EXCLUDE)} 项均不在上传集内"))
+    elif name is None and (target / "SKILL.md").is_file():
+        checks.append(("入口结构", "SKILL.md 位于所选目录根"))
+    return checks
+
+
+def prepare_text_upload(out_dir: Path = None, zip_in: Path = None) -> Path:
+    """把技能包 zip 展开为纯文本文件目录（不含 zip 容器），供禁用二进制时上传。"""
+    name, version = _skill_meta()
+    zip_path, members = _read_skill_zip(zip_in)
+    dest_root = Path(out_dir).expanduser() if out_dir else ZIP_OUT_DIR / "upload-text"
+    top = dest_root / name
+    if top.exists():
+        shutil.rmtree(top)
+    top.mkdir(parents=True)
+    for rel, text in members:
+        dst = top / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text, encoding="utf-8", newline="")
+    checks = verify_upload_dir(dest_root, name=name)
+    print(f"✅ 纯文本上传目录已产出：{dest_root}（来源 {zip_path.name}，{len(members)} 个文件）")
+    for k, v in checks:
+        print(f"   - {k}：{v}")
+    return top
+
+
+def make_text_bundle(out_file: Path = None, zip_in: Path = None) -> Path:
+    """把技能包 zip 转成单个纯文本 JSON 清单（内联全部 UTF-8 源码，无二进制）。"""
+    name, version = _skill_meta()
+    _, members = _read_skill_zip(zip_in)
+    bundle = {
+        "format": "stock-researcher-text-bundle-v1",
+        "name": name,
+        "version": version,
+        "encoding": "utf-8",
+        "files": [{"path": rel, "content": text} for rel, text in members],
+    }
+    dest = Path(out_file).expanduser() if out_file else (
+        ZIP_OUT_DIR / f"{name}-text-bundle-{version}.json")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(bundle, ensure_ascii=False, separators=(",", ":")),
+                    encoding="utf-8")
+    checks = verify_upload_dir(dest)
+    print(f"✅ 单文件纯文本清单已产出：{dest}（内含 {len(members)} 个文件，"
+          f"{dest.stat().st_size // 1024}KB）")
+    for k, v in checks:
+        print(f"   - {k}：{v}")
+    return dest
+
+
+def restore_text_bundle(bundle_file: Path, out_dir: Path) -> Path:
+    """把单文件纯文本 JSON 清单还原为可直接运行的技能目录。"""
+    data = json.loads(Path(bundle_file).read_text(encoding="utf-8"))
+    assert data.get("format") == "stock-researcher-text-bundle-v1", "清单格式不匹配"
+    name = data.get("name") or _skill_meta()[0]
+    top = Path(out_dir).expanduser() / name
+    if top.exists():
+        shutil.rmtree(top)
+    for item in data["files"]:
+        rel = _rel(item["path"])
+        ok, why = _is_text_bytes(item["content"].encode("utf-8"))
+        assert ok, f"清单内 {rel} 非纯文本：{why}"
+        dst = top / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(item["content"], encoding="utf-8", newline="")
+    checks = verify_upload_dir(Path(out_dir).expanduser(), name=name)
+    print(f"✅ 已从纯文本清单还原：{top}（{len(data['files'])} 个文件）")
+    for k, v in checks:
+        print(f"   - {k}：{v}")
+    return top
+
+
 def build_skill_zip(out_dir: Path = ZIP_OUT_DIR) -> Path:
     """组装技能包 zip：源码树只读，暂存与产物都落在包外。"""
     members = _package_members(SKILL_ONLY_EXCLUDE)
     n_source = _source_file_count()
-    assert n_source <= FILE_COUNT_LIMIT, (
-        f"源目录 {n_source} 个文件超过平台上限 {FILE_COUNT_LIMIT}："
-        "平台按整目录计数（含 tests/），需先合并/清理再出包")
+    if n_source > FILE_COUNT_LIMIT:
+        print(f"⚠️ 源目录 {n_source} 个文件未低于 {FILE_COUNT_LIMIT + 1}："
+              "若直接上传整目录会被拒，请改用 --upload-text 产物或先精简开发件")
     assert len(members) <= FILE_COUNT_LIMIT, (
-        f"技能包 {len(members)} 个文件超过平台上限 {FILE_COUNT_LIMIT}")
+        f"技能包 {len(members)} 个文件未低于 {FILE_COUNT_LIMIT + 1}")
     name, version = _skill_meta()
     checks = [
         ("包内文件全为文本", _gate_no_binary(members)),
         ("目录层级", _gate_depth(members)),
         ("解压后体积", _gate_size(members)),
+        ("文件数", _gate_file_count(members)),
         ("v13 安全剔除", _gate_security(members)),
         ("包内无进程/shell 动作", _gate_risky_code(members)),
     ]
@@ -403,11 +629,14 @@ def build_skill_zip(out_dir: Path = ZIP_OUT_DIR) -> Path:
 
     with zipfile.ZipFile(zip_path) as zf:
         names = zf.namelist()
+        assert len(names) <= FILE_COUNT_LIMIT, f"zip 内 {len(names)} 个文件超过 {FILE_COUNT_LIMIT}"
+        assert not any(n.startswith(f"{name}/.git/") for n in names), "zip 不应包含 .git"
         assert f"{name}/SKILL.md" in names, "技能包必须以 <name>/SKILL.md 为入口"
         roots = {n.split("/")[0] for n in names}
         assert roots == {name}, f"顶层应只有一个目录，实际：{roots}"
         bad = [n for n in names
                if n.count("/") > 2 or n.endswith(".pyc") or "__pycache__" in n
+               or Path(n).name.lower() in DISALLOWED_NAMES
                or Path(n).suffix.lower() in BINARY_EXTS]
         assert not bad, f"zip 内有越界条目：{bad[:5]}"
         for rel in SECURITY_EXCLUDE:
@@ -422,16 +651,37 @@ def build_skill_zip(out_dir: Path = ZIP_OUT_DIR) -> Path:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="交付前清理 + 技能包出包（二进制/嵌套目录/体积/安全剔除守门）")
+    ap = argparse.ArgumentParser(description="交付前清理 + 技能包出包 + 纯文本上传转换与校验")
     ap.add_argument("--dry-run", action="store_true", help="只列出不删除")
     ap.add_argument("--zip", action="store_true", help="出技能包 zip（不删源码树任何文件）")
+    ap.add_argument("--upload-text", action="store_true", help="把 zip 展开为纯文本上传目录")
+    ap.add_argument("--bundle", action="store_true", help="把 zip 转成单个纯文本 JSON 清单")
+    ap.add_argument("--restore-bundle", metavar="FILE", help="把纯文本 JSON 清单还原为技能目录")
+    ap.add_argument("--verify-upload", metavar="PATH", help="按平台规则校验待上传目录/单文件")
+    ap.add_argument("--zip-in", metavar="ZIP", help="指定源 zip（默认 dist/<name>-skill-<version>.zip）")
+    ap.add_argument("--out-dir", help=f"产物目录（默认包外：{ZIP_OUT_DIR}）")
     ap.add_argument("--full", action="store_true", help="全量清理（推荐）")
     ap.add_argument("--binary", action="store_true", help="只删二进制文件")
     args = ap.parse_args()
     if args.dry_run:
         dry_run()
     elif args.zip:
-        build_skill_zip()
+        build_skill_zip(Path(args.out_dir).expanduser() if args.out_dir else ZIP_OUT_DIR)
+    elif args.upload_text:
+        prepare_text_upload(Path(args.out_dir) if args.out_dir else None,
+                            Path(args.zip_in) if args.zip_in else None)
+    elif args.bundle:
+        out_file = (Path(args.out_dir) if args.out_dir else None)
+        make_text_bundle(out_file if out_file and out_file.suffix == ".json" else None,
+                         Path(args.zip_in) if args.zip_in else None)
+    elif args.restore_bundle:
+        restore_text_bundle(Path(args.restore_bundle),
+                            Path(args.out_dir) if args.out_dir else ZIP_OUT_DIR / "restored")
+    elif args.verify_upload:
+        checks = verify_upload_dir(Path(args.verify_upload))
+        print(f"✅ 校验通过：{args.verify_upload}")
+        for k, v in checks:
+            print(f"   - {k}：{v}")
     elif args.binary:
         binary_only()
     else:

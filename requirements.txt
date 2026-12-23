@@ -6,8 +6,17 @@
 #   python scripts/research_hub_cli.py brief 600519
 #   python scripts/research_hub_cli.py export 600519 --format docx
 #
-# 需要 MCP Server 或第三方增强引擎时再按需装：
-#   pip install -r requirements-optional.txt
+# 需要 MCP Server 或第三方增强引擎时再按需装（可选依赖仅作文档，不参与核心安装）：
+#   pip install mcp python-docx python-pptx reportlab akshare yfinance
+#   pip install numpy pandas scipy scikit-learn statsmodels arch lightgbm empyrical
+#   pip install openpyxl matplotlib requests ollama
+#
+# 可选依赖与最低版本：
+#   mcp>=1.0.0, python-docx>=1.0.0, python-pptx>=0.6.23, reportlab>=4.0.0
+#   akshare>=1.12.0, yfinance>=0.2.31, numpy>=1.24.0, pandas>=2.0.0
+#   scipy>=1.10.0, scikit-learn>=1.3.0, statsmodels>=0.14.0, arch>=6.0.0
+#   lightgbm>=4.1.0, empyrical>=0.5.5, openpyxl>=3.1.0, matplotlib>=3.7.0
+#   requests>=2.31.0, ollama>=0.3.0
 #
 # 注意：语音（voice_interface）与外部 MCP 桥（mcp_external_bridge）两个模块
 # 刻意不在核心依赖里，也不在上架包内；它们需要显式开关才会生效。

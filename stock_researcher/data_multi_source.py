@@ -26,6 +26,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -34,6 +35,7 @@ import os
 import statistics
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from enum import Enum
@@ -159,6 +161,22 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _safe_number(value: Any, default: Optional[float] = None) -> Optional[float]:
+    """统一解析有限数值；拒绝布尔值、NaN/Inf、货币符号和畸形字符串。
+
+    数据源经常把数字编码为带千分位的字符串。这里只做无单位数值解析，
+    百分比符号不剥离，避免把 ``"5%"`` 静默变成价格 5。
+    """
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        text = str(value).strip().replace(",", "")
+        number = float(text)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 # akshare 的接口自身不设超时，网络抖动时能挂几十秒，把整条降级链拖成分钟级假死。
 AKSHARE_TIMEOUT = _env_float("STOCK_RESEARCHER_AKSHARE_TIMEOUT", 20.0)
 
@@ -239,11 +257,23 @@ class SourceHealthRecord:
     last_failure_ts: float = 0.0
     cooldown_until_ts: float = 0.0
     avg_latency_ms: float = 0.0
+    total_latency_ms: float = 0.0
+    latency_samples: int = 0
+    hard_failure_count: int = 0
+    soft_failure_count: int = 0
+    no_data_count: int = 0
+    unavailable_count: int = 0
+    last_error: str = ""
+    recent_errors: List[str] = field(default_factory=list)
 
     @property
     def success_rate(self) -> float:
         total = self.success_count + self.failure_count
         return self.success_count / total if total else 0.5
+
+    @property
+    def avg_total_latency_ms(self) -> float:
+        return self.total_latency_ms / self.latency_samples if self.latency_samples else 0.0
 
 
 class SourceHealthTracker:
@@ -267,6 +297,18 @@ class SourceHealthTracker:
                 return False
             return True
 
+    def _record_latency(self, record: SourceHealthRecord, latency_ms: float) -> None:
+        latency = _safe_number(latency_ms, 0.0) or 0.0
+        if latency < 0:
+            latency = 0.0
+        record.total_latency_ms += latency
+        record.latency_samples += 1
+        if latency > 0:
+            if record.avg_latency_ms == 0:
+                record.avg_latency_ms = latency
+            else:
+                record.avg_latency_ms = record.avg_latency_ms * 0.8 + latency * 0.2
+
     def record_success(self, source: DataSource, latency_ms: float = 0.0):
         with self._lock:
             r = self._records[source]
@@ -274,18 +316,31 @@ class SourceHealthTracker:
             r.consecutive_failures = 0
             r.last_success_ts = time.time()
             r.cooldown_until_ts = 0.0
-            if latency_ms > 0:
-                if r.avg_latency_ms == 0:
-                    r.avg_latency_ms = latency_ms
-                else:
-                    r.avg_latency_ms = r.avg_latency_ms * 0.8 + latency_ms * 0.2
+            r.last_error = ""
+            self._record_latency(r, latency_ms)
 
-    def record_failure(self, source: DataSource):
+    def record_failure(self, source: DataSource, latency_ms: float = 0.0,
+                       error: str = "", *, soft: bool = False,
+                       reason: str = "error"):
+        """记录失败；软失败（no_data/unavailable）也计入成功率，但单独计数。"""
         with self._lock:
             r = self._records[source]
             r.failure_count += 1
             r.consecutive_failures += 1
             r.last_failure_ts = time.time()
+            self._record_latency(r, latency_ms)
+            if soft:
+                r.soft_failure_count += 1
+                if reason == "no_data":
+                    r.no_data_count += 1
+                elif reason == "unavailable":
+                    r.unavailable_count += 1
+            else:
+                r.hard_failure_count += 1
+            message = str(error or reason or "unknown error")[:300]
+            r.last_error = message
+            r.recent_errors.append(message)
+            del r.recent_errors[:-5]
             # 连续失败 3 次进入冷却
             if r.consecutive_failures >= 3:
                 # 指数退避：3次失败=30s, 4次=60s, 5次=120s
@@ -295,13 +350,28 @@ class SourceHealthTracker:
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
+            now = time.time()
             return {
                 s.value: {
                     "available": r.available,
+                    "success_count": r.success_count,
+                    "failure_count": r.failure_count,
                     "success_rate": round(r.success_rate, 3),
                     "consecutive_failures": r.consecutive_failures,
+                    "hard_failure_count": r.hard_failure_count,
+                    "soft_failure_count": r.soft_failure_count,
+                    "no_data_count": r.no_data_count,
+                    "unavailable_count": r.unavailable_count,
                     "avg_latency_ms": round(r.avg_latency_ms, 1),
-                    "in_cooldown": r.cooldown_until_ts > time.time(),
+                    "total_latency_ms": round(r.total_latency_ms, 1),
+                    "avg_total_latency_ms": round(r.avg_total_latency_ms, 1),
+                    "latency_samples": r.latency_samples,
+                    "last_error": r.last_error,
+                    "recent_errors": list(r.recent_errors),
+                    "last_success_ts": r.last_success_ts,
+                    "last_failure_ts": r.last_failure_ts,
+                    "cooldown_until_ts": r.cooldown_until_ts,
+                    "in_cooldown": r.cooldown_until_ts > now,
                 } for s, r in self._records.items()
             }
 
@@ -478,8 +548,8 @@ class YFinanceAdapter:
                 info = t.fast_info
                 return {
                     "symbol": symbol,
-                    "price": getattr(info, "last_price", None),
-                    "market_cap": getattr(info, "market_cap", None),
+                    "price": _safe_number(getattr(info, "last_price", None)),
+                    "market_cap": _safe_number(getattr(info, "market_cap", None)),
                     "currency": getattr(info, "currency", None),
                     "source": "yfinance",
                 }
@@ -489,7 +559,7 @@ class YFinanceAdapter:
                 info = t.fast_info
                 return {
                     "symbol": symbol,
-                    "price": getattr(info, "last_price", None),
+                    "price": _safe_number(getattr(info, "last_price", None)),
                     "source": "yfinance",
                 }
         except Exception as e:
@@ -528,11 +598,11 @@ class FinnhubAdapter:
                     data = json.loads(resp.read().decode("utf-8"))
                 return {
                     "symbol": symbol,
-                    "current": data.get("c"),
-                    "high": data.get("h"),
-                    "low": data.get("l"),
-                    "open": data.get("o"),
-                    "prev_close": data.get("pc"),
+                    "current": _safe_number(data.get("c")),
+                    "high": _safe_number(data.get("h")),
+                    "low": _safe_number(data.get("l")),
+                    "open": _safe_number(data.get("o")),
+                    "prev_close": _safe_number(data.get("pc")),
                     "source": "finnhub",
                 }
             except Exception as e:
@@ -612,27 +682,82 @@ class EastmoneyApiAdapter:
 # ============================================================================
 
 class _HttpClient:
-    """v11.0 通用 HTTP 客户端（带 ETag/If-Modified-Since 缓存）。"""
+    """线程安全 HTTP 客户端：条件请求、真正 LRU 与字节上限缓存。"""
 
-    def __init__(self, default_timeout: float = 8.0, max_cache_entries: int = 500):
+    def __init__(self, default_timeout: float = 8.0, max_cache_entries: int = 500,
+                 max_cache_bytes: int = 32 * 1024 * 1024):
         self._default_timeout = default_timeout
-        self._cache: Dict[str, Dict[str, Any]] = {}
+        self._cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._lock = threading.Lock()
-        self._max = max_cache_entries
+        self._max = max(0, int(max_cache_entries))
+        self._max_bytes = max(0, int(max_cache_bytes))
+        self._cache_bytes = 0
+        self._stats = {
+            "requests": 0, "hits": 0, "misses": 0, "revalidations": 0,
+            "stores": 0, "evictions": 0, "errors": 0,
+        }
+
+    @staticmethod
+    def _is_not_modified(exc: BaseException) -> bool:
+        return (getattr(exc, "code", None) == 304
+                or "304" in str(exc) or "Not Modified" in str(exc))
+
+    @staticmethod
+    def _parsed_size(value: Any) -> int:
+        try:
+            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    def _cached(self, url: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            entry = self._cache.get(url)
+            if entry is not None:
+                self._cache.move_to_end(url)
+            return entry
+
+    def _evict_locked(self) -> None:
+        while self._cache and (len(self._cache) > self._max
+                               or self._cache_bytes > self._max_bytes):
+            _, entry = self._cache.popitem(last=False)
+            self._cache_bytes -= entry["size"]
+            self._stats["evictions"] += 1
+
+    def _store(self, url: str, entry: Dict[str, Any]) -> None:
+        with self._lock:
+            old = self._cache.pop(url, None)
+            if old is not None:
+                self._cache_bytes -= old["size"]
+            size = len(entry["body"]) + self._parsed_size(entry.get("parsed"))
+            entry["size"] = size
+            if self._max == 0 or self._max_bytes == 0 or size > self._max_bytes:
+                self._stats["evictions"] += 1
+                self._evict_locked()
+                return
+            self._cache[url] = entry
+            self._cache_bytes += size
+            self._stats["stores"] += 1
+            self._evict_locked()
+
+    def _cache_parsed(self, url: str, parsed: Any) -> None:
+        with self._lock:
+            entry = self._cache.get(url)
+            if entry is None:
+                return
+            self._cache.move_to_end(url)
+            self._cache_bytes -= entry["size"]
+            entry["parsed"] = copy.deepcopy(parsed)
+            entry["size"] = len(entry["body"]) + self._parsed_size(parsed)
+            self._cache_bytes += entry["size"]
+            self._evict_locked()
 
     def get(self, url: str, headers: Optional[Dict[str, str]] = None,
             timeout: Optional[float] = None) -> Tuple[Optional[bytes], bool]:
-        """HTTP GET，自动 ETag/Last-Modified 缓存。
-
-        Returns:
-            (body, etag_hit) — body 为 None 时表示 304 Not Modified。
-        """
+        """HTTP GET；304 时返回缓存原文并置 hit=True，body 不再为 None。"""
         h = dict(headers or {})
         h.setdefault("User-Agent", "Mozilla/5.0 (stock-researcher v11.0)")
         h.setdefault("Accept", "application/json, text/plain, */*")
-
-        # 缓存命中检测
-        cached = self._cache.get(url)
+        cached = self._cached(url)
         if cached:
             if cached.get("etag"):
                 h["If-None-Match"] = cached["etag"]
@@ -644,53 +769,74 @@ class _HttpClient:
             _enable_direct_connection_if_set()
             req = urllib.request.Request(url, headers=h)
             t = timeout or self._default_timeout
+            with self._lock:
+                self._stats["requests"] += 1
             with urllib.request.urlopen(req, timeout=t) as resp:
                 etag = resp.headers.get("ETag")
                 last_mod = resp.headers.get("Last-Modified")
-                body = resp.read()
+                body = resp.read() or b""
                 with self._lock:
-                    if len(self._cache) >= self._max:
-                        # LRU 简化：清掉最早插入的 10%
-                        for k in list(self._cache.keys())[: max(1, self._max // 10)]:
-                            del self._cache[k]
-                    self._cache[url] = {
-                        "etag": etag,
-                        "last_modified": last_mod,
-                        "ts": time.time(),
-                    }
+                    self._stats["misses"] += 1
+                self._store(url, {
+                    "etag": etag,
+                    "last_modified": last_mod,
+                    "ts": time.time(),
+                    "body": body,
+                    "parsed": None,
+                    "size": 0,
+                })
                 return body, False
         except Exception as e:
-            # 304 Not Modified
-            if cached is not None and ("304" in str(e) or "Not Modified" in str(e)):
-                return None, True
+            if cached is not None and self._is_not_modified(e):
+                with self._lock:
+                    entry = self._cache.get(url)
+                    if entry is not None:
+                        self._cache.move_to_end(url)
+                        entry["ts"] = time.time()
+                        self._stats["hits"] += 1
+                        self._stats["revalidations"] += 1
+                        return entry["body"], True
+            with self._lock:
+                self._stats["errors"] += 1
+                if cached is None:
+                    self._stats["misses"] += 1
             logger.debug(f"HTTP GET 失败 {url[:80]}: {str(e)[:80]}")
             return None, False
 
     def get_json(self, url: str, headers: Optional[Dict[str, str]] = None,
                  timeout: Optional[float] = None) -> Tuple[Optional[Any], bool]:
         body, hit = self.get(url, headers=headers, timeout=timeout)
-        if hit and self._cache.get(url):
-            # 304：返回缓存的解析结果
-            cached = self._cache.get(url)
-            parsed = cached.get("parsed")
-            if parsed is not None:
-                return parsed, True
+        if hit:
+            cached = self._cached(url)
+            if cached is not None and cached.get("parsed") is not None:
+                return copy.deepcopy(cached["parsed"]), True
         if body is None:
             return None, False
         try:
             parsed = json.loads(body.decode("utf-8"))
-            with self._lock:
-                cached = self._cache.get(url)
-                if cached is not None:
-                    cached["parsed"] = parsed
-            return parsed, False
+            self._cache_parsed(url, parsed)
+            return parsed, hit
         except Exception as e:
             logger.debug(f"JSON 解析失败: {e}")
             return None, False
 
+    def stats(self) -> Dict[str, Any]:
+        """返回可观测缓存指标；不与 data_cache.cache_stats 同名混淆。"""
+        with self._lock:
+            return {
+                **self._stats,
+                "entries": len(self._cache),
+                "max_entries": self._max,
+                "bytes": self._cache_bytes,
+                "max_bytes": self._max_bytes,
+            }
+
     def clear(self):
         with self._lock:
             self._cache.clear()
+            self._cache_bytes = 0
+            for key in self._stats:
+                self._stats[key] = 0
 
 
 # 全局共享 HTTP 客户端
@@ -747,20 +893,19 @@ class SinaFinanceAdapter:
             if len(fields) < 32:
                 return None
             # 新浪 A 股字段顺序：0=名称 1=今开 2=昨收 3=当前 4=最高 5=最低 ...
+            price = _safe_number(fields[3], 0.0)
+            prev_close = _safe_number(fields[2], 0.0)
             return {
                 "code": code,
                 "name": fields[0],
-                "open": float(fields[1] or 0),
-                "prev_close": float(fields[2] or 0),
-                "price": float(fields[3] or 0),
-                "high": float(fields[4] or 0),
-                "low": float(fields[5] or 0),
-                "volume": float(fields[8] or 0) if len(fields) > 8 else 0,
-                "amount": float(fields[9] or 0) if len(fields) > 9 else 0,
-                "change_pct": (
-                    (float(fields[3] or 0) - float(fields[2] or 0))
-                    / float(fields[2] or 1) * 100
-                ) if fields[2] else 0.0,
+                "open": _safe_number(fields[1], 0.0),
+                "prev_close": prev_close,
+                "price": price,
+                "high": _safe_number(fields[4], 0.0),
+                "low": _safe_number(fields[5], 0.0),
+                "volume": _safe_number(fields[8], 0.0) if len(fields) > 8 else 0,
+                "amount": _safe_number(fields[9], 0.0) if len(fields) > 9 else 0,
+                "change_pct": ((price - prev_close) / prev_close * 100) if prev_close else 0.0,
                 "timestamp": fields[30] if len(fields) > 30 else "",
                 "source": "sina",
             }
@@ -820,14 +965,14 @@ class XueqiuAdapter:
                 return {
                     "code": code,
                     "name": item.get("name", ""),
-                    "price": float(item.get("current", 0) or 0),
-                    "prev_close": float(item.get("last_close", 0) or 0),
-                    "open": float(item.get("open", 0) or 0),
-                    "high": float(item.get("high", 0) or 0),
-                    "low": float(item.get("low", 0) or 0),
-                    "change_pct": float(item.get("percent", 0) or 0),
-                    "volume": float(item.get("volume", 0) or 0),
-                    "amount": float(item.get("amount", 0) or 0),
+                    "price": _safe_number(item.get("current"), 0.0),
+                    "prev_close": _safe_number(item.get("last_close"), 0.0),
+                    "open": _safe_number(item.get("open"), 0.0),
+                    "high": _safe_number(item.get("high"), 0.0),
+                    "low": _safe_number(item.get("low"), 0.0),
+                    "change_pct": _safe_number(item.get("percent"), 0.0),
+                    "volume": _safe_number(item.get("volume"), 0.0),
+                    "amount": _safe_number(item.get("amount"), 0.0),
                     "source": "xueqiu",
                 }
             elif category == DataCategory.SENTIMENT:
@@ -1010,22 +1155,20 @@ class GtimgAdapter:
             fields = payload[1].split("~")
             if len(fields) < 40:
                 return None
-            price = float(fields[3] or 0)
-            prev_close = float(fields[4] or 0)
+            price = _safe_number(fields[3], 0.0)
+            prev_close = _safe_number(fields[4], 0.0)
             return {
                 "code": code,
                 "name": fields[1],
                 "price": price,
                 "prev_close": prev_close,
-                "open": float(fields[5] or 0),
-                "volume": float(fields[6] or 0),
-                "amount": float(fields[37] or 0) if len(fields) > 37 else 0,
-                "high": float(fields[33] or 0) if len(fields) > 33 else 0,
-                "low": float(fields[34] or 0) if len(fields) > 34 else 0,
-                "change_pct": (
-                    (price - prev_close) / prev_close * 100
-                ) if prev_close else 0.0,
-                "pe": float(fields[39] or 0) if len(fields) > 39 else None,
+                "open": _safe_number(fields[5], 0.0),
+                "volume": _safe_number(fields[6], 0.0),
+                "amount": _safe_number(fields[37], 0.0) if len(fields) > 37 else 0,
+                "high": _safe_number(fields[33], 0.0) if len(fields) > 33 else 0,
+                "low": _safe_number(fields[34], 0.0) if len(fields) > 34 else 0,
+                "change_pct": ((price - prev_close) / prev_close * 100) if prev_close else 0.0,
+                "pe": _safe_number(fields[39]) if len(fields) > 39 else None,
                 "source": "gtimg",
             }
         except Exception as e:
@@ -1161,6 +1304,8 @@ class QueryResult:
     confidence: float = 1.0                # 数据置信度（0-1）
     fetched_at: float = 0.0                # 实际获取时间戳（用于时效判断）
     etag_hit: bool = False                 # 是否命中 ETag 缓存
+    source_observations: List[Dict[str, Any]] = field(default_factory=list)
+    conflicts: List[str] = field(default_factory=list)
 
     def __post_init__(self):
         if not self.timestamp:
@@ -1331,12 +1476,17 @@ class MultiSourceRouter:
                     )
                 if data is None:
                     tried.append(f"{source.value}(no_data)")
+                    self._health.record_failure(
+                        source, latency, "adapter returned no_data", soft=True, reason="no_data")
                 else:
-                    # 显式"取不到"：继续降级，不计成功也不计入冷却
+                    # 显式"取不到"：继续降级，计为软失败而非成功。
                     tried.append(f"{source.value}(unavailable)")
+                    self._health.record_failure(
+                        source, latency, "adapter returned unavailable",
+                        soft=True, reason="unavailable")
             except Exception as e:
                 tried.append(f"{source.value}(err:{str(e)[:40]})")
-                self._health.record_failure(source)
+                self._health.record_failure(source, error=str(e))
 
         # 所有源都失败
         return QueryResult(
@@ -1410,31 +1560,66 @@ class MultiSourceRouter:
         start = time.monotonic()
         tried = []
         results = []
+        observations: List[Dict[str, Any]] = []
         for source in sources:
             adapter = self._adapters.get(source)
+            observation: Dict[str, Any] = {
+                "source": source.value, "data": None, "candidate_value": None,
+                "parsed_value": None, "latency_ms": 0.0, "unavailable": False,
+                "error": "",
+            }
             if adapter is None:
                 tried.append(f"{source.value}(no_adapter)")
+                observation.update(unavailable=True, error="no_adapter")
+                observations.append(observation)
                 continue
             if not getattr(adapter, "available", True):
                 tried.append(f"{source.value}(unavailable)")
+                observation.update(unavailable=True, error="adapter_unavailable")
+                observations.append(observation)
                 continue
             if not self._health.allow(source):
                 tried.append(f"{source.value}(cooldown)")
+                observation.update(unavailable=True, error="cooldown")
+                observations.append(observation)
                 continue
             try:
                 t0 = time.monotonic()
                 data = adapter.query(market, category, **params)
                 latency = (time.monotonic() - t0) * 1000
-                if data is not None:
+                observation.update(
+                    data=copy.deepcopy(data), latency_ms=round(latency, 3),
+                    unavailable=_is_unavailable(data),
+                )
+                if data is not None and not _is_unavailable(data):
                     self._health.record_success(source, latency)
                     results.append((source.value, data))
                 else:
-                    tried.append(f"{source.value}(no_data)")
+                    reason = "no_data" if data is None else "unavailable"
+                    tried.append(f"{source.value}({reason})")
+                    observation["error"] = reason
+                    self._health.record_failure(
+                        source, latency, f"adapter returned {reason}",
+                        soft=True, reason=reason)
             except Exception as e:
+                latency = (time.monotonic() - t0) * 1000
                 tried.append(f"{source.value}(err:{str(e)[:40]})")
-                self._health.record_failure(source)
+                observation.update(latency_ms=round(latency, 3),
+                                   unavailable=True, error=str(e)[:300])
+                self._health.record_failure(source, latency, str(e))
+            observations.append(observation)
             if len(results) >= max_sources:
                 break
+
+        # 在交叉验证前记录原始候选值，包括缺失/不可用样本。
+        aliases = (validate_field,) + (
+            self.PRICE_FIELDS if validate_field in self.PRICE_FIELDS else ())
+        for observation in observations:
+            data = observation.get("data")
+            if isinstance(data, dict):
+                raw = next((data[k] for k in aliases if k in data), None)
+                observation["candidate_value"] = raw
+                observation["parsed_value"] = _safe_number(raw)
 
         if not results:
             return QueryResult(
@@ -1442,6 +1627,7 @@ class MultiSourceRouter:
                 error=f"所有 {len(tried)} 个数据源失败",
                 latency_ms=round((time.monotonic() - start) * 1000, 1),
                 tried_sources=tried, freshness="unavailable",
+                source_observations=observations,
             )
 
         validated, confidence, final_data = self.cross_validate(
@@ -1457,73 +1643,124 @@ class MultiSourceRouter:
             tried_sources=tried,
             freshness=freshness_for_category(category).value,
             validated=validated,
-            source_count=len(results),
+            source_count=len({s for s, _ in results}),
             confidence=confidence,
             fetched_at=time.time(),
+            source_observations=observations,
+            conflicts=list(final_data.get("_conflicts", []))
+            if isinstance(final_data, dict) else [],
         )
 
     def cross_validate(self, results: List[Tuple[str, Any]],
                        field: str = "price",
-                       tolerance_pct: float = 5.0) -> Tuple[bool, float, Dict[str, Any]]:
-        """多源同一字段交叉验证。
+                       tolerance_pct: float = 5.0) -> Tuple[bool, float, Any]:
+        """字段级交叉验证；保留原始来源，绝不拼装不同来源的 OHLC。
 
-        Args:
-            results: [(source_name, data_dict), ...]
-            field: 验证字段名（默认 "price"，会尝试等价键 PRICE_FIELDS）
-            tolerance_pct: 容差百分比
-
-        Returns:
-            (validated, confidence, merged_data)
-            - validated: True=所有源偏差在容差内
-            - confidence: 0-1
-            - merged_data: 中位数融合的数据 dict
+        返回三元组 API 不变。字典结果附加 ``_field_medians``、``_sources``、
+        ``_conflicts``、``_sample_count`` 等元数据。序列（如 K 线）原样返回，
+        不跨源合并行或 OHLC 字段。
         """
         if not results:
             return False, 0.0, {}
 
-        # 提取每个源的字段值
-        values = []
-        field_aliases = (field,) + (
-            self.PRICE_FIELDS if field in self.PRICE_FIELDS else ()
-        )
-        for _, data in results:
+        usable = [(str(source), data) for source, data in results
+                  if not _is_unavailable(data)]
+        if not usable:
+            return False, 0.0, copy.deepcopy(results[0][1])
+        primary = usable[0][1]
+        if not isinstance(primary, dict):
+            return False, SINGLE_SOURCE_CONFIDENCE, copy.deepcopy(primary)
+
+        merged = copy.deepcopy(primary)
+        aliases = tuple(dict.fromkeys((field,) + (
+            self.PRICE_FIELDS if field in self.PRICE_FIELDS else ())))
+        samples: Dict[str, List[Dict[str, Any]]] = {}
+        field_medians: Dict[str, Optional[float]] = {}
+        for source, data in usable:
             if not isinstance(data, dict):
                 continue
-            for k in field_aliases:
-                v = data.get(k)
-                if isinstance(v, (int, float)) and v > 0:
-                    values.append(float(v))
-                    break
+            for key, raw in data.items():
+                if key.startswith("_"):
+                    continue
+                number = _safe_number(raw)
+                if number is not None:
+                    samples.setdefault(str(key), []).append(
+                        {"source": source, "value": number, "raw": raw})
+        for key, entries in samples.items():
+            field_medians[key] = statistics.median(e["value"] for e in entries)
 
-        if not values:
-            # 无可比字段时直接返回首个源
-            return False, 0.5, results[0][1] if isinstance(results[0][1], dict) else {}
+        target_entries: List[Dict[str, Any]] = []
+        missing: List[Dict[str, str]] = []
+        for source, data in usable:
+            if not isinstance(data, dict):
+                missing.append({"source": source, "reason": "not_a_mapping"})
+                continue
+            raw = next((data[k] for k in aliases if k in data), None)
+            number = _safe_number(raw)
+            if number is None:
+                missing.append({"source": source, "reason": "missing_or_invalid"})
+            else:
+                target_entries.append({"source": source, "value": number, "raw": raw})
 
-        # 3σ 异常值检测 + 中位数融合
+        values = [entry["value"] for entry in target_entries]
         cleaned = self.detect_anomaly(values)
-        if not cleaned:
-            return False, 0.3, results[0][1] if isinstance(results[0][1], dict) else {}
+        median = statistics.median(cleaned) if cleaned else None
+        field_medians[field] = median
+        if median is None:
+            max_dev = 0.0
+        else:
+            max_dev = max(
+                (abs(value - median) / abs(median) * 100 if median
+                 else (0.0 if value == 0 else float("inf")))
+                for value in values)
+        tolerance = _safe_number(tolerance_pct, 5.0)
+        tolerance = max(0.0, tolerance)
+        comparable_sources = {entry["source"] for entry in target_entries}
+        validated = (len(comparable_sources) >= 2 and len(values) >= 2
+                     and math.isfinite(max_dev) and max_dev <= tolerance)
+        conflicts: List[str] = []
+        if len(comparable_sources) < 2:
+            conflicts.append(f"{field}: fewer than two comparable sources")
+        if max_dev > tolerance or not math.isfinite(max_dev):
+            conflicts.append(
+                f"{field}: max deviation {max_dev:.3f}% exceeds {tolerance:.3f}%")
+        for entry in missing:
+            conflicts.append(f"{field}: {entry['source']} {entry['reason']}")
+        if len(cleaned) < len(values):
+            conflicts.append(f"{field}: {len(values) - len(cleaned)} outlier sample(s) excluded")
 
-        median = statistics.median(cleaned)
-        max_dev = max(abs(v - median) / median * 100 for v in cleaned) if median else 0
-        validated = max_dev <= tolerance_pct
-
-        # 置信度：与样本量正相关、与最大偏差负相关
         sample_factor = min(1.0, len(cleaned) / 3.0)
-        dev_factor = max(0.0, 1.0 - max_dev / (tolerance_pct * 2))
+        dev_factor = max(0.0, 1.0 - max_dev / (tolerance * 2)) if tolerance else 0.0
         confidence = round(0.5 + 0.5 * sample_factor * dev_factor, 3)
+        if len(comparable_sources) < 2:
+            confidence = min(confidence, SINGLE_SOURCE_CONFIDENCE)
+        if not validated:
+            confidence = min(confidence, SINGLE_SOURCE_CONFIDENCE)
 
-        # 取中位数作为权威值，覆盖到 merged_data
-        merged = dict(results[0][1]) if isinstance(results[0][1], dict) else {}
-        for k in field_aliases:
-            if k in merged:
-                merged[k] = median
-                merged["_validated"] = validated
-                merged["_confidence"] = confidence
-                merged["_source_count"] = len(results)
-                merged["_max_deviation_pct"] = round(max_dev, 3)
-                break
+        ohlc_fields = {"open", "high", "low", "close", "ohlc", "klines", "dates"}
+        atomic_ohlc = field.lower() in ohlc_fields or any(
+            str(key).lower() in ohlc_fields for key in primary)
+        if median is not None and not atomic_ohlc:
+            # 只写用户明确要求验证的标量字段；其余值保持首源完整快照。
+            merged[field] = median
+            for key in aliases:
+                if key in merged and key != field:
+                    merged[key] = median
 
+        merged.update({
+            "_validated": validated,
+            "_confidence": confidence,
+            "_source_count": len({source for source, _ in usable}),
+            "_sample_count": len(values),
+            "_field": field,
+            "_field_medians": field_medians,
+            "_candidate_values": target_entries,
+            "_missing_samples": missing,
+            "_max_deviation_pct": round(max_dev, 3) if math.isfinite(max_dev) else None,
+            "_conflicts": conflicts,
+            "_sources": [{"source": source, "data": copy.deepcopy(data)}
+                         for source, data in usable],
+        })
         return validated, confidence, merged
 
     def detect_anomaly(self, values: List[float], sigma: float = 3.0) -> List[float]:
@@ -1598,8 +1835,13 @@ def self_check(probe: bool = False, probe_timeout: float = 4.0) -> Dict[str, Any
     router = get_router()
     sources = router.list_available_sources()
     available = [k for k, v in sources.items() if v]
+    try:
+        from stock_researcher.constants import VERSION
+        report_version = "v" + ".".join(VERSION.split(".")[:2])
+    except Exception:
+        report_version = "v16.0"
     report = {
-        "version": "v15.0",
+        "version": report_version,
         "MultiSourceRouter": "OK",
         "total_sources": len(sources),
         "registered_sources": sorted(sources.keys()),

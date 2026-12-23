@@ -801,7 +801,7 @@ class FundSentimentAnalyzer:
             SKILL_DIR = Path(__file__).resolve().parents[2]
             sys.path.insert(0, str(SKILL_DIR / "scripts"))
 
-            from stock_researcher.sentiment_sentiment_engine import UnifiedSentimentEngine
+            from stock_researcher.sentiment import UnifiedSentimentEngine
             engine = UnifiedSentimentEngine()
 
             # 获取前十大持仓

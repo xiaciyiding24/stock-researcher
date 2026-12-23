@@ -519,7 +519,7 @@ def self_check() -> Dict[str, Any]:
     sample_prices = [100 + i * 0.5 + (i % 7) * 0.3 for i in range(120)]
     result = predict_multi_horizon("TEST", prices=sample_prices)
     return {
-        "version": "v15.0",
+        "version": "v17.0",
         "MultiHorizonPredictor": "OK",
         "horizon_days": HORIZON_DAYS,
         "horizon_weights": HORIZON_WEIGHTS,

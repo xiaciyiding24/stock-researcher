@@ -4,7 +4,7 @@
 按 open.workbuddy.cn/docs/expert 规范组装专家包：
   1. 组装结构到临时目录：.codebuddy-plugin/plugin.json + agents/
      + skills/stock-researcher/（SKILL.md + scripts/ + stock_researcher/
-     + tests/ + config/ + pkg/ + pytest.ini + README.md + requirements.txt + runtests.py）
+     + tests/ + config/ + pkg/ + README.md + requirements.txt + runtests.py）
   2. 纯标准库程序化生成 512×512 股票研究主题头像（≤500KB，仓库内不留二进制）
   3. 规范自检：字段完整性/字数/标签数/提示词数/头像规格/版本链一致/
      scripts 完整性/tests 完整性
@@ -41,9 +41,8 @@ PLUGIN_NAME = 'stock-researcher'
 OUT_DIR = r'D:\claude 开发\专家包'
 
 SKILL_COPY_ITEMS = ['SKILL.md', 'scripts', 'stock_researcher', 'tests', 'config',
-                    'pkg', 'pytest.ini', 'README.md', 'requirements.txt',
-                    'requirements-optional.txt', '_meta.json', 'mcp_server.py',
-                    'runtests.py']
+                    'pkg', 'README.md', 'requirements.txt', '_meta.json',
+                    'mcp_server.py', 'runtests.py']
 # v13.0 上架剔除清单：语音 SAPI/外部 MCP 桥的模块（及其专属测试）留在源码树，不进交付包。
 # 单一来源在 clean.py，两个构建入口共用，避免技能包和专家包口径不一致。
 from clean import (RISKY_PATTERNS, SECURITY_EXCLUDE, OPENER_ALLOWED_FILES,
@@ -314,7 +313,7 @@ def validate(staging: str, plugin: dict) -> list:
 
     # stock_researcher 核心包完整性
     pkg_dir = os.path.join(skill_dir, 'stock_researcher')
-    expected_modules = ['__init__.py', 'quantitative_engine.py', 'agents_master_council.py',
+    expected_modules = ['__init__.py', 'quantitative_engine.py', 'agents.py',
                         'voice_command.py', 'knowledge_sync.py']
     for mod in expected_modules:
         check(f'stock_researcher/{mod}', os.path.isfile(os.path.join(pkg_dir, mod)))
@@ -350,7 +349,7 @@ def validate(staging: str, plugin: dict) -> list:
         check(f'tests/{test}', os.path.isfile(os.path.join(tests_dir, test)))
 
     # 根文件
-    for fn in ('SKILL.md', 'pytest.ini', 'README.md', 'requirements.txt', 'runtests.py'):
+    for fn in ('SKILL.md', 'README.md', 'requirements.txt', 'runtests.py'):
         check(f'skill 根文件 {fn}', os.path.isfile(os.path.join(skill_dir, fn)))
 
     return checks
@@ -375,7 +374,6 @@ def verify_zip(zip_path: str, pkg_folder: str) -> list:
             f'skills/{PLUGIN_NAME}/stock_researcher/__init__.py',
             f'skills/{PLUGIN_NAME}/stock_researcher/quantitative_engine.py',
             f'skills/{PLUGIN_NAME}/tests/conftest.py',
-            f'skills/{PLUGIN_NAME}/pytest.ini',
         ]
         for rel in key_rels:
             assert f'{pkg_folder}/{rel}' in names, f'zip 缺少 {pkg_folder}/{rel}'

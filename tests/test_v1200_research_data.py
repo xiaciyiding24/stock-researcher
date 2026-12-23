@@ -16,7 +16,7 @@ from stock_researcher.research_contracts import (
 from stock_researcher.research_data import (
     AnnouncementClient, DataAccessError, DatasetLoader, FundDataClient,
     FuturesDataClient, LiveDataProvider,
-    _normalize_money_flow, _validate_public_url, infer_market,
+    _normalize_money_flow, _series_from_payload, _validate_public_url, infer_market,
     normalize_quote_data,
 )
 
@@ -134,6 +134,17 @@ class TestNormalization(unittest.TestCase):
         q = normalize_quote_data(raw, "600519", "stock", "cn", "sina")
         self.assertAlmostEqual(q.price, 1880.0)
         self.assertEqual(q.quality, "actual")
+
+
+    def test_series_payload_keeps_alias_precedence(self):
+        raw = {"data": {"klines": [
+            {"日期": "2026-01-01", "收盘": "101", "开盘": "100", "成交量": "10"},
+            {"日期": "2026-01-02", "收盘": "102", "开盘": "101", "成交量": "20"},
+        ]}}
+        series = _series_from_payload(raw, "X", "stock", "cn", "unit", days=10)
+        self.assertEqual(series.closes, [101.0, 102.0])
+        self.assertEqual(series.opens, [100.0, 101.0])
+        self.assertEqual(series.volumes, [10.0, 20.0])
 
 
 class TestDatasetLoader(unittest.TestCase):

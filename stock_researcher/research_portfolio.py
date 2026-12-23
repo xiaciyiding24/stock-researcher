@@ -14,13 +14,12 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from stock_researcher.research_contracts import DISCLAIMER, now_iso, safe_float
 from stock_researcher.research_batch import (
-    GATE_CHOICES, MAX_BATCH_SYMBOLS, meets_quality,
+    GATE_CHOICES, MAX_BATCH_SYMBOLS, _clamp_workers, _run_indexed, meets_quality,
 )
 from stock_researcher.report_ir import (
     ReportDocument, Section, Paragraph, Bullets, Table, Callout,
@@ -342,10 +341,7 @@ class PortfolioResearcher:
         if self.hub is None:
             from stock_researcher.research_hub import ResearchHub
             self.hub = ResearchHub()
-        try:
-            self.max_workers = max(1, min(8, int(max_workers)))
-        except (TypeError, ValueError):
-            self.max_workers = 3
+        self.max_workers = _clamp_workers(max_workers)
 
     def run(self, holdings: Any, min_quality: str = "",
             **analyze_kwargs: Any) -> PortfolioResult:
@@ -358,18 +354,10 @@ class PortfolioResearcher:
         gate = str(min_quality or "").strip().lower()
         if gate and gate not in GATE_CHOICES:
             raise ValueError("min_quality must be one of %s" % "/".join(GATE_CHOICES))
-        rows: List[Optional[PortfolioRow]] = [None] * len(items)
-        if len(items) == 1 or self.max_workers == 1:
-            for idx, h in enumerate(items):
-                rows[idx] = self._one(h, analyze_kwargs)
-        else:
-            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(items))) as pool:
-                futures = {pool.submit(self._one, h, analyze_kwargs): idx
-                           for idx, h in enumerate(items)}
-                for future in as_completed(futures):
-                    rows[futures[future]] = future.result()
+        rows = _run_indexed(items, self.max_workers,
+                            lambda holding: self._one(holding, analyze_kwargs))
         weight_map = {h.code: h.weight for h in items}
-        result = PortfolioResult(rows=[r for r in rows if r is not None],
+        result = PortfolioResult(rows=[row for row in rows if row is not None],
                                  weights=weight_map, min_quality=gate)
         result.summary = _summarize_portfolio(result.rows, weight_map, gate)
         return result

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import copy
 import csv
 import hashlib
 import ipaddress
@@ -19,18 +20,21 @@ import math
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from stock_researcher.research_contracts import (
     CN_TZ, FundSnapshot, FuturesContract, FuturesCurve, MarketQuote,
-    PriceSeries, finite, now_iso, parse_datetime, safe_float, stable_hash, to_iso,
+    PriceSeries, clamp, finite, now_iso, parse_datetime, safe_float, stable_hash, to_iso,
 )
 
 MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
@@ -524,6 +528,17 @@ _QUOTE_ALIASES = {
     "timestamp": ("timestamp", "time", "datetime", "f86", "snapshot_at"),
 }
 
+# K 线归一化别名顺序与行情快照不同，保持独立以免改变取值优先级。
+_SERIES_FIELD_ALIASES = {
+    "close": ("close", "closes", "收盘", "收盘价", "nav", "price", "最新价"),
+    "date": ("date", "datetime", "time", "日期", "交易日期"),
+    "open": ("open", "开盘", "开盘价"),
+    "high": ("high", "最高", "最高价"),
+    "low": ("low", "最低", "最低价"),
+    "volume": ("volume", "vol", "成交量"),
+    "amount": ("amount", "成交额"),
+}
+
 
 def _unwrap_payload(data: Any) -> Any:
     if isinstance(data, list):
@@ -590,9 +605,6 @@ def normalize_quote_data(data: Any, symbol: str, asset_type: str = "stock",
     # 东财 f43/f44/f45/f46/f60 常用整数放大 100 倍；只在明显不可能时统一修正。
     derived = False
     if price is not None and price > 10_000 and "f43" in payload:
-        for value in (price, prev_close, open_price, high, low):
-            if value is not None:
-                value = value / 100.0
         price, prev_close = price / 100.0, (prev_close / 100.0 if prev_close is not None else None)
         open_price = open_price / 100.0 if open_price is not None else None
         high = high / 100.0 if high is not None else None
@@ -608,7 +620,9 @@ def normalize_quote_data(data: Any, symbol: str, asset_type: str = "stock",
     if price and high and low and not (high >= price >= low):
         warnings.append("OHLC 关系异常：最新价不在最高/最低之间")
         quality = "suspect"
-    return MarketQuote(
+    observed_raw = _pick(payload, _QUOTE_ALIASES["timestamp"])
+    observed_at = to_iso(observed_raw) if observed_raw else ""
+    quote = MarketQuote(
         symbol=symbol,
         name=str(_pick(payload, _QUOTE_ALIASES["name"]) or ""),
         asset_type=asset_type, market=market, price=price,
@@ -616,10 +630,148 @@ def normalize_quote_data(data: Any, symbol: str, asset_type: str = "stock",
         volume=safe_float(_pick(payload, _QUOTE_ALIASES["volume"]), None),
         amount=safe_float(_pick(payload, _QUOTE_ALIASES["amount"]), None),
         change_pct=change_pct,
-        timestamp=to_iso(_pick(payload, _QUOTE_ALIASES["timestamp"])) if _pick(payload, _QUOTE_ALIASES["timestamp"]) else now_iso(),
-        source=source or str(payload.get("source", "")), freshness="realtime" if price else "unavailable",
+        timestamp=observed_at,
+        source=source or str(payload.get("source", "")),
+        freshness=assess_freshness(observed_at) if observed_at else "unknown",
         quality=quality, warnings=warnings, raw=payload,
     )
+    if not observed_at:
+        quote.warnings.append("来源未提供观测时间；不把抓取时间冒充行情时间")
+    return quote
+
+
+def assess_freshness(timestamp: Any, now: Optional[datetime] = None) -> str:
+    """按来源观测时间而非抓取时间判定时效；无时间戳时返回 unknown。"""
+    dt = parse_datetime(timestamp)
+    if dt is None:
+        return "unknown"
+    current = now or datetime.now(CN_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=CN_TZ)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=CN_TZ)
+    age = (current - dt).total_seconds()
+    if age < -300:
+        return "unknown"
+    if age <= 60:
+        return "realtime"
+    if age <= 900:
+        return "delayed"
+    if dt.date() == current.date():
+        return "closing"
+    if age <= 3 * 86400:
+        return "delayed"
+    return "stale"
+
+
+def validate_quote(quote: MarketQuote, source_confidence: Optional[float] = None,
+                   validated: Optional[bool] = None, source_count: Optional[int] = None,
+                   source_observations: Optional[List[Dict[str, Any]]] = None,
+                   conflicts: Optional[List[str]] = None) -> MarketQuote:
+    """在缓存/入报告前做统一质量门禁，保留来源观测与冲突。"""
+    if quote is None:
+        return quote
+    if not quote.valid:
+        quote.quality = "unavailable"
+        quote.freshness = "unavailable"
+        return quote
+    if quote.asset_type == "fund" and quote.quality == "estimated":
+        quote.freshness = "estimated"
+    else:
+        quote.freshness = assess_freshness(quote.timestamp) if quote.timestamp else "unknown"
+    if quote.timestamp and quote.freshness == "unknown":
+        quote.warnings.append("行情观测时间无法解析，时效未知")
+    if quote.freshness == "stale":
+        quote.warnings.append("行情观测时间已超过 3 天，按过期数据处理")
+    if quote.high is not None and quote.low is not None:
+        if quote.high < quote.low:
+            quote.quality = "suspect"
+            quote.warnings.append("OHLC 关系异常：最高价低于最低价")
+        elif not (quote.low <= quote.price <= quote.high):
+            quote.quality = "suspect"
+            quote.warnings.append("OHLC 关系异常：最新价不在最高/最低之间")
+        if quote.open is not None and not (quote.low <= quote.open <= quote.high):
+            quote.quality = "suspect"
+            quote.warnings.append("OHLC 关系异常：开盘价不在最高/最低之间")
+    if quote.prev_close is not None and quote.prev_close <= 0:
+        quote.quality = "suspect"
+        quote.warnings.append("昨收价非正，涨跌幅不可信")
+    if quote.change_pct is not None and quote.prev_close:
+        expected = (quote.price / quote.prev_close - 1.0) * 100.0
+        tolerance = max(0.15, abs(expected) * 0.10)
+        if abs(expected - quote.change_pct) > tolerance:
+            quote.quality = "suspect"
+            quote.warnings.append("涨跌幅与价格/昨收不一致，已标记可疑")
+    if source_confidence is not None:
+        quote.source_confidence = clamp(float(source_confidence), 0.0, 1.0)
+    elif quote.source_confidence <= 0:
+        quote.source_confidence = 0.95 if quote.validated else 0.8
+    if validated is not None:
+        quote.validated = bool(validated)
+    if source_count is not None:
+        quote.source_count = max(0, int(source_count))
+    elif quote.source_count <= 0:
+        quote.source_count = 1
+    if source_observations:
+        quote.source_observations = list(source_observations)
+    if conflicts:
+        quote.conflicts = list(dict.fromkeys(conflicts))
+        quote.warnings.extend(quote.conflicts)
+    quote.raw["_data_integrity"] = {
+        "observed_at": quote.timestamp, "fetched_at": quote.fetched_at,
+        "freshness": quote.freshness, "quality": quote.quality,
+        "validated": quote.validated, "source_count": quote.source_count,
+        "source_confidence": round(quote.source_confidence, 4),
+        "source_observations": quote.source_observations, "conflicts": quote.conflicts,
+    }
+    quote.warnings = list(dict.fromkeys(quote.warnings))
+    return quote
+
+
+def merge_price_series(primary: Optional[PriceSeries], secondary: Optional[PriceSeries],
+                       tolerance_pct: float = 2.0) -> Optional[PriceSeries]:
+    """按日期对齐两个历史源；保留主源字段，只报告重叠段冲突，不混拼 OHLC。"""
+    if primary is None:
+        if secondary is not None:
+            secondary.source_count = max(1, secondary.source_count or 1)
+            secondary.source_confidence = secondary.source_confidence or 0.8
+        return secondary
+    if secondary is None:
+        primary.source_count = max(1, primary.source_count or 1)
+        primary.source_confidence = primary.source_confidence or 0.8
+        return primary
+    merged = copy.deepcopy(primary)
+    merged.source_count = 2
+    merged.source_observations = [
+        {"source": primary.source, "rows": len(primary.closes), "as_of": primary.as_of},
+        {"source": secondary.source, "rows": len(secondary.closes), "as_of": secondary.as_of},
+    ]
+    pdated = bool(primary.dates and len(primary.dates) == len(primary.closes))
+    sdated = bool(secondary.dates and len(secondary.dates) == len(secondary.closes))
+    if not (pdated and sdated):
+        merged.validated = False
+        merged.source_confidence = 0.7
+        merged.warnings.append("历史源缺少完整日期，无法按日期交叉验证")
+        return merged
+    pmap = {d: (i, primary.closes[i]) for i, d in enumerate(primary.dates)}
+    smap = {d: (i, secondary.closes[i]) for i, d in enumerate(secondary.dates)}
+    overlap = sorted(set(pmap) & set(smap))
+    deviations, conflicts = [], []
+    for d in overlap:
+        pv, sv = pmap[d][1], smap[d][1]
+        if pv > 0 and sv > 0:
+            dev = abs(pv / sv - 1.0) * 100.0
+            deviations.append(dev)
+            if dev > tolerance_pct:
+                conflicts.append(f"历史收盘价冲突 {d}: {primary.source}={pv:g} vs {secondary.source}={sv:g} ({dev:.2f}%)")
+    merged.conflicts = conflicts
+    merged.validated = len(overlap) >= 3 and not conflicts
+    merged.source_confidence = 0.95 if merged.validated else 0.65 if conflicts else 0.8
+    merged.warnings.extend(conflicts)
+    merged.warnings.append(f"历史交叉验证重叠 {len(overlap)} 个交易日，最大偏差 {max(deviations):.2f}%" if deviations
+                           else "历史源无重叠日期，未执行交叉验证")
+    merged.warnings = list(dict.fromkeys(merged.warnings))
+    return merged
 
 
 def infer_market(symbol: str) -> Tuple[str, str, str]:
@@ -692,7 +844,8 @@ class EastmoneyClient:
         if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
             return None
         quote = normalize_quote_data(raw, symbol, asset_type, market, "eastmoney_api")
-        quote.timestamp = to_iso(raw["data"].get("f86")) if raw["data"].get("f86") else now_iso()
+        quote.timestamp = to_iso(raw["data"].get("f86")) if raw["data"].get("f86") else ""
+        quote.freshness = assess_freshness(quote.timestamp) if quote.timestamp else "unknown"
         return quote if quote.valid else None
 
     @classmethod
@@ -1061,22 +1214,39 @@ class LiveDataProvider:
     """
 
     def __init__(self, router: Any = None, cache_ttl: float = 15.0,
-                 use_network: bool = True) -> None:
+                 use_network: bool = True, validate_quotes: bool = True,
+                 validate_history: bool = False, cache_max_entries: int = 256,
+                 time_budget: float = 45.0) -> None:
         self.router = router
         self.cache_ttl = max(0.0, cache_ttl)
         self.use_network = use_network
-        self._cache: Dict[str, Tuple[float, Any]] = {}
+        self.validate_quotes = bool(validate_quotes)
+        self.validate_history = bool(validate_history)
+        self.cache_max_entries = max(1, int(cache_max_entries))
+        self.time_budget = max(0.01, float(time_budget))
+        self._cache: OrderedDict[str, Tuple[float, Any]] = OrderedDict()
+        self._cache_lock = threading.Lock()
 
     def _cache_get(self, key: str) -> Any:
-        item = self._cache.get(key)
-        if not item:
-            return None
-        ts, value = item
-        return value if time.time() - ts <= self.cache_ttl else None
+        with self._cache_lock:
+            item = self._cache.get(key)
+            if not item:
+                return None
+            ts, value = item
+            if time.time() - ts > self.cache_ttl:
+                self._cache.pop(key, None)
+                return None
+            self._cache.move_to_end(key)
+            return copy.deepcopy(value)
 
     def _cache_put(self, key: str, value: Any) -> None:
-        if self.cache_ttl > 0:
-            self._cache[key] = (time.time(), value)
+        if self.cache_ttl <= 0:
+            return
+        with self._cache_lock:
+            self._cache[key] = (time.time(), copy.deepcopy(value))
+            self._cache.move_to_end(key)
+            while len(self._cache) > self.cache_max_entries:
+                self._cache.popitem(last=False)
 
     def _router(self):
         if self.router is not None:
@@ -1100,40 +1270,58 @@ class LiveDataProvider:
         if asset_type == "fund":
             mq = self._fund_quote(clean, market)
             if mq:
+                mq = validate_quote(mq)
+            if mq and mq.reliable:
                 self._cache_put(key, mq)
-                return mq
+            return mq
         if asset_type == "futures":
             fc = FuturesDataClient.quote(clean)
             if fc:
                 q = MarketQuote(symbol=symbol, name=clean, asset_type="futures",
                                 market="cn", price=fc.price, prev_close=fc.prev_close,
                                 volume=fc.volume, timestamp=fc.timestamp,
-                                source=fc.source, freshness="realtime",
+                                source=fc.source, freshness=assess_freshness(fc.timestamp),
                                 quality=fc.quality, warnings=list(fc.warnings),
                                 raw=fc.to_dict())
-                self._cache_put(key, q)
+                q = validate_quote(q)
+                if q.reliable:
+                    self._cache_put(key, q)
                 return q
             return None
         q = None
         router = self._router()
         if router is not None:
             try:
-                result = router.query_stock_quote(clean, market=market)
+                validator = getattr(router, "query_with_validation", None)
+                if self.validate_quotes and callable(validator):
+                    from stock_researcher.data_multi_source import DataCategory
+                    result = validator(market, DataCategory.REALTIME_QUOTE,
+                                       validate_field="price", tolerance_pct=2.0, max_sources=2, code=clean)
+                else:
+                    result = router.query_stock_quote(clean, market=market)
                 if getattr(result, "success", False):
                     q = normalize_quote_data(result.data, symbol, asset_type, market, result.source)
-                    q.timestamp = getattr(result, "timestamp", "") or q.timestamp
-                    q.freshness = getattr(result, "freshness", q.freshness)
-                    q.raw.setdefault("_validated", getattr(result, "validated", False))
-                    q.raw.setdefault("_confidence", getattr(result, "confidence", None))
+                    fetched = getattr(result, "fetched_at", None)
+                    if fetched:
+                        q.fetched_at = to_iso(fetched)
+                    q = validate_quote(
+                        q, source_confidence=getattr(result, "confidence", None),
+                        validated=getattr(result, "validated", None),
+                        source_count=getattr(result, "source_count", None),
+                        source_observations=getattr(result, "source_observations", None),
+                        conflicts=getattr(result, "conflicts", None),
+                    )
             except Exception:
                 q = None
-        if q is None or not q.valid:
+        if q is None or not q.reliable:
             q = EastmoneyClient.quote(clean, asset_type=asset_type, market=market)
-        if q is None or not q.valid:
+        if q is None or not q.reliable:
             q = self._marketdata_quote(clean, asset_type, market)
-        if q is None or not q.valid:
+        if q is None or not q.reliable:
             q = self._yfinance_quote(clean, asset_type, market)
-        if q and q.valid:
+        if q is not None:
+            q = validate_quote(q)
+        if q and q.reliable:
             self._cache_put(key, q)
         return q
 
@@ -1166,8 +1354,9 @@ class LiveDataProvider:
                                    open=safe_float(getattr(info, "open", None), None),
                                    high=safe_float(getattr(info, "day_high", None), None),
                                    low=safe_float(getattr(info, "day_low", None), None),
-                                   timestamp=now_iso(), source="yfinance",
-                                   freshness="delayed", quality="actual")
+                                   timestamp="", source="yfinance",
+                                   freshness="unknown", quality="actual",
+                                   warnings=["yfinance 快速报价未提供可靠观测时间，时效未知"])
         except Exception:
             return None
         return None
@@ -1191,15 +1380,15 @@ class LiveDataProvider:
             return None
         return MarketQuote(
             symbol=code, name=snap.name, asset_type="fund", market="cn", price=price,
-            prev_close=snap.official_nav, timestamp=snap.estimate_time or snap.nav_date or now_iso(),
-            source=snap.source, freshness="estimated" if snap.estimated_nav else "closing",
+            prev_close=snap.official_nav, timestamp=snap.estimate_time or snap.nav_date,
+            source=snap.source, freshness="estimated" if snap.estimated_nav else assess_freshness(snap.nav_date),
             quality=snap.quality, warnings=list(snap.warnings),
             raw={**snap.to_dict(), "market_price": snap.market_price, "iopv": snap.iopv},
         )
 
     def get_history(self, symbol: str, asset_type: str = "stock",
                     market: str = "cn", days: int = 250) -> Optional[PriceSeries]:
-        key = f"history:{asset_type}:{market}:{symbol}:{days}"
+        key = f"history:{asset_type}:{market}:{symbol}:{days}:{self.validate_history}"
         cached = self._cache_get(key)
         if cached is not None:
             return cached
@@ -1214,6 +1403,20 @@ class LiveDataProvider:
                 series = EastmoneyClient.kline(clean, asset_type=asset_type, market=market, days=days)
                 if series is None:
                     series = self._marketdata_history(clean, asset_type, market, days)
+            if series is not None and self.validate_history:
+                secondary = self._marketdata_history(clean, asset_type, market, days) if market == "cn" else None
+                if secondary is None:
+                    router = self._router()
+                    if router is not None:
+                        try:
+                            from stock_researcher.data_multi_source import DataCategory
+                            result = router.query(market, DataCategory.KLINE, code=clean, days=days)
+                            if getattr(result, "success", False):
+                                secondary = _series_from_payload(result.data, symbol, asset_type, market,
+                                                                 result.source, days)
+                        except Exception:
+                            secondary = None
+                series = merge_price_series(series, secondary)
             if series is None:
                 router = self._router()
                 if router is not None:
@@ -1228,6 +1431,10 @@ class LiveDataProvider:
             if series is None:
                 series = self._yfinance_history(clean, asset_type, market, days)
         if series and series.usable:
+            if series.source_count <= 0:
+                series.source_count = 1
+            if series.source_confidence <= 0:
+                series.source_confidence = 0.8
             self._cache_put(key, series)
             return series
         return series
@@ -1357,7 +1564,16 @@ class LiveDataProvider:
             asset_type = "fund"
         out = CollectedData(symbol=symbol, asset_type=asset_type, market=market)
         overrides = dict(overrides or {})
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        class _NonBlockingExecutor:
+            def __init__(self, workers):
+                self._pool = ThreadPoolExecutor(max_workers=workers)
+
+            def __enter__(self):
+                return self._pool
+
+            def __exit__(self, exc_type, exc, tb):
+                # 已启动的第三方线程无法强杀；取消尚未开始的任务并立即返回部分结果。
+                self._pool.shutdown(wait=False, cancel_futures=True)
 
         def _safe(name, fn, *args, **kwargs):
             try:
@@ -1366,7 +1582,7 @@ class LiveDataProvider:
                 return name, None, f"{name}: {str(exc)[:180]}"
 
         tasks = {}
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with _NonBlockingExecutor(6) as pool:
             quote_override = overrides.get("quote")
             if quote_override is not None:
                 out.quote = quote_override if isinstance(quote_override, MarketQuote) else MarketQuote(symbol=symbol, **quote_override)
@@ -1404,15 +1620,26 @@ class LiveDataProvider:
             if include_fundamentals and asset_type == "stock" and market == "cn" and self.use_network and "fundamentals" not in overrides:
                 tasks[pool.submit(_safe, "fundamentals", self.get_fundamentals, clean, market)] = "fundamentals"
 
-            for future in as_completed(tasks):
-                key, value, error = future.result()
-                if error:
-                    out.errors.append(error)
-                elif value is not None:
-                    if key == "announcements":
-                        out.extras["announcements"] = value
-                    else:
-                        setattr(out, key, value)
+            pending = set(tasks)
+            deadline = time.monotonic() + self.time_budget
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    out.errors.append(f"数据采集超出 {self.time_budget:.0f}s 总预算，返回已取得的数据")
+                    break
+                done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+                if not done:
+                    out.errors.append(f"数据采集超出 {self.time_budget:.0f}s 总预算，返回已取得的数据")
+                    break
+                for future in done:
+                    key, value, error = future.result()
+                    if error:
+                        out.errors.append(error)
+                    elif value is not None:
+                        if key == "announcements":
+                            out.extras["announcements"] = value
+                        else:
+                            setattr(out, key, value)
 
         for key in ("news", "money_flow", "fundamentals", "macro", "extras"):
             if key in overrides and overrides[key] is not None:
@@ -1500,17 +1727,17 @@ def _series_from_payload(data: Any, symbol: str, asset_type: str, market: str,
                        "amount": parts[6] if len(parts) > 6 else 0}
         if not isinstance(row, dict):
             continue
-        close = safe_float(_pick(row, ("close", "closes", "收盘", "收盘价", "nav", "price", "最新价")), None)
+        close = safe_float(_pick(row, _SERIES_FIELD_ALIASES["close"]), None)
         if close is None or close <= 0:
             continue
-        dt = _pick(row, ("date", "datetime", "time", "日期", "交易日期"))
+        dt = _pick(row, _SERIES_FIELD_ALIASES["date"])
         dates.append(str(dt or ""))
-        opens.append(safe_float(_pick(row, ("open", "开盘", "开盘价")), close) or close)
-        highs.append(safe_float(_pick(row, ("high", "最高", "最高价")), close) or close)
-        lows.append(safe_float(_pick(row, ("low", "最低", "最低价")), close) or close)
+        opens.append(safe_float(_pick(row, _SERIES_FIELD_ALIASES["open"]), close) or close)
+        highs.append(safe_float(_pick(row, _SERIES_FIELD_ALIASES["high"]), close) or close)
+        lows.append(safe_float(_pick(row, _SERIES_FIELD_ALIASES["low"]), close) or close)
         closes.append(close)
-        volumes.append(safe_float(_pick(row, ("volume", "vol", "成交量")), 0.0) or 0.0)
-        amounts.append(safe_float(_pick(row, ("amount", "成交额")), 0.0) or 0.0)
+        volumes.append(safe_float(_pick(row, _SERIES_FIELD_ALIASES["volume"]), 0.0) or 0.0)
+        amounts.append(safe_float(_pick(row, _SERIES_FIELD_ALIASES["amount"]), 0.0) or 0.0)
     if len(closes) < 2:
         return None
     return PriceSeries(symbol=symbol, asset_type=asset_type, market=market,

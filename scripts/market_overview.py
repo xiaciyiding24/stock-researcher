@@ -36,7 +36,7 @@ _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from stock_researcher.index_analysis_global_trends import (
+from stock_researcher.index_analysis import (
     GLOBAL_INDEX_UNIVERSE, COMMODITY_ALIASES,
     fetch_index_data, analyze_index, global_market_outlook,
     index_forecast, sector_trend_report,

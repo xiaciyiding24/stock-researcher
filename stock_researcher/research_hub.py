@@ -18,6 +18,7 @@ from stock_researcher.research_analysis import (
     AnalysisBundle, EmpiricalForecastEngine, ResearchAnalyzer, build_scenarios,
     compute_technical_metrics,
 )
+from stock_researcher.research_case_forecasting import CaseBasedForecastEngine, CaseLibrary
 from stock_researcher.research_contracts import (
     DISCLAIMER, SCHEMA_VERSION, AssetAnalysis, DataQualityReport, EvidenceLedger,
     ForecastDistribution, FundSnapshot, FuturesCurve, MarketQuote, PriceSeries,
@@ -64,6 +65,11 @@ def _unique(items: Iterable[Any]) -> List[Any]:
     return out
 
 
+def _mean_confidence(values: Iterable[float]) -> float:
+    vals = list(values)
+    return sum(vals) / len(vals) if vals else 0.0
+
+
 def _direction_from_score(score: float, confidence: float = 1.0) -> str:
     if confidence < 0.28:
         return "neutral"
@@ -77,9 +83,14 @@ class ResearchHub:
     """一键研究编排器。"""
 
     def __init__(self, provider: Optional[LiveDataProvider] = None,
-                 forecaster: Optional[EmpiricalForecastEngine] = None) -> None:
+                 forecaster: Optional[EmpiricalForecastEngine] = None,
+                 case_library: Optional[CaseLibrary] = None,
+                 tracker: Any = None, behavior_analytics: Any = None) -> None:
         self.provider = provider or LiveDataProvider()
-        self.forecaster = forecaster or EmpiricalForecastEngine()
+        self.case_library = case_library or CaseLibrary()
+        self.forecaster = forecaster or CaseBasedForecastEngine(case_library=self.case_library)
+        self.tracker = tracker
+        self.behavior_analytics = behavior_analytics
 
     def analyze(self, symbol: str, question: str = "",
                 asset_type: Optional[str] = None, market: Optional[str] = None,
@@ -89,7 +100,9 @@ class ResearchHub:
                 benchmark: Optional[PriceSeries] = None,
                 futures_contracts: Optional[Sequence[str]] = None,
                 spot_price: Optional[float] = None,
-                overrides: Optional[Dict[str, Any]] = None) -> ResearchReport:
+                overrides: Optional[Dict[str, Any]] = None,
+                regime: str = "unknown", track: bool = False,
+                client_id: str = "") -> ResearchReport:
         started = time.monotonic()
         if data is None:
             data = self.provider.collect(
@@ -132,20 +145,27 @@ class ResearchHub:
         # 行情/历史/基金/期货快照也纳入证据链。
         extra_evidence: List[str] = []
         if data.quote and data.quote.valid:
+            q = data.quote
             extra_evidence.append(ledger.add(
-                "quote", "最新行情", {"price": data.quote.price,
-                                    "change_pct": data.quote.change_pct,
-                                    "source": data.quote.source},
-                source=data.quote.source, quality=data.quote.quality,
-                observed_at=data.quote.timestamp, reliability="high",
+                "quote", "最新行情", {"price": q.price, "change_pct": q.change_pct,
+                                    "source": q.source, "freshness": q.freshness,
+                                    "validated": q.validated, "source_count": q.source_count},
+                source=q.source, quality=q.quality, observed_at=q.timestamp,
+                reliability="high" if q.validated and q.source_confidence >= 0.9 else "medium",
+                metadata={"fetched_at": q.fetched_at, "source_confidence": q.source_confidence,
+                          "source_observations": q.source_observations, "conflicts": q.conflicts},
             ))
         if data.history and data.history.closes:
             h = data.history
             extra_evidence.append(ledger.add(
                 "price_history", "历史价格序列",
                 {"rows": len(h.closes), "first": h.closes[0], "last": h.closes[-1],
-                 "as_of": h.as_of, "quality": h.quality},
+                 "as_of": h.as_of, "quality": h.quality, "validated": h.validated,
+                 "source_count": h.source_count},
                 source=h.source, quality=h.quality, observed_at=h.as_of,
+                reliability="high" if h.validated else "medium",
+                metadata={"source_confidence": h.source_confidence,
+                          "source_observations": h.source_observations, "conflicts": h.conflicts},
             ))
         if data.fund_snapshot:
             s = data.fund_snapshot
@@ -174,7 +194,7 @@ class ResearchHub:
                     published_at=item.get("published_at", ""),
                     url=item.get("url", ""),
                 ))
-        forecasts = self._forecast(data.history)
+        forecasts = self._forecast(data.history, symbol, data.asset_type, regime)
         price = self._current_price(data)
         scenarios = build_scenarios(forecasts, price)
         quality = self._data_quality(data, combined, include_news=include_news,
@@ -186,11 +206,33 @@ class ResearchHub:
             ledger=ledger, price=price, extra_evidence=extra_evidence,
             news_bundle=news_bundle, started=started,
         )
+        report.prediction_playbook = [dict(f.playbook) for f in forecasts if f.playbook]
+        if track and self.tracker is not None:
+            try:
+                report.tracking = self.tracker.record_report(report) or {}
+            except Exception as exc:
+                report.tracking = {"status": "error", "error": str(exc)[:160]}
+        if client_id and self.behavior_analytics is not None:
+            try:
+                self.behavior_analytics.record_event(client_id, "report", {
+                    "code": symbol, "symbol": symbol, "direction": report.direction,
+                    "confidence": report.confidence, "run_id": report.run_id,
+                })
+                report.behavior_insights = self.behavior_analytics.analyze_behavior(client_id) or {}
+            except Exception as exc:
+                report.behavior_insights = {"status": "error", "error": str(exc)[:160]}
         return report
 
-    def _forecast(self, history: Optional[PriceSeries]) -> List[ForecastDistribution]:
+    def _forecast(self, history: Optional[PriceSeries], symbol: str = "",
+                  asset_type: str = "stock", regime: str = "unknown") -> List[ForecastDistribution]:
         prices = list(history.closes) if history else []
         try:
+            if isinstance(self.forecaster, CaseBasedForecastEngine):
+                return self.forecaster.forecast_multi(
+                    prices, dates=list(history.dates) if history else [],
+                    symbol=symbol, asset_type=asset_type, regime=regime,
+                    volumes=list(history.volumes) if history else [],
+                )
             return self.forecaster.forecast_multi(prices)
         except Exception as exc:
             return [ForecastDistribution(
@@ -222,6 +264,9 @@ class ResearchHub:
         earned = total = 0.0
         available = expected = 0
         field_quality: Dict[str, str] = {}
+        validated_fields: List[str] = []
+        stale_fields: List[str] = []
+        conflicts: List[str] = []
 
         def check(label: str, weight: float, ok: bool, quality: str = "actual",
                   earned_weight: Optional[float] = None) -> None:
@@ -236,14 +281,27 @@ class ResearchHub:
                 missing.append(label)
                 field_quality[label] = "unavailable"
 
-        q_ok = bool(data.quote and data.quote.valid)
-        check("最新行情", 0.20, q_ok, data.quote.quality if data.quote else "unavailable")
-        n_hist = len(data.history.closes) if data.history else 0
+        q = data.quote
+        q_ok = bool(q and q.reliable)
+        if q and q.validated and q_ok:
+            validated_fields.append("最新行情")
+        if q and q.freshness == "stale":
+            stale_fields.append("最新行情")
+        if q:
+            conflicts.extend(q.conflicts)
+        quote_earned = 0.20 * clamp(q.source_confidence, 0.0, 1.0) if q and q.valid else 0.0
+        check("最新行情", 0.20, q_ok, q.quality if q else "unavailable", earned_weight=quote_earned)
+        h = data.history
+        n_hist = len(h.closes) if h else 0
         hist_weight = 0.35 if n_hist >= 120 else 0.28 if n_hist >= 60 else 0.18 if n_hist >= 20 else 0.0
-        # 少于 120 行仍算"有历史"，但只按实际覆盖度给分，而不是一票拿满 0.35。
+        if h:
+            conflicts.extend(h.conflicts)
+            if h.validated:
+                validated_fields.append("历史价格")
+        hist_earned = hist_weight * (0.75 if h and h.conflicts else 1.0)
         check("历史价格", 0.35, n_hist >= 20,
               "actual" if n_hist >= 120 else "derived" if n_hist >= 40 else "estimated",
-              earned_weight=hist_weight)
+              earned_weight=hist_earned)
         if data.asset_type == "fund":
             check("基金净值/估值", 0.20, bool(data.fund_snapshot), data.fund_snapshot.quality if data.fund_snapshot else "unavailable")
         elif data.asset_type == "futures":
@@ -255,10 +313,10 @@ class ResearchHub:
                 check("基本面", 0.10, bool(data.fundamentals), "actual" if data.fundamentals else "unavailable")
         if include_news:
             check("新闻/公告", 0.10, bool(data.news), "actual" if data.news else "unavailable")
-        if data.history and data.history.warnings:
-            warnings.extend(data.history.warnings)
-        if data.quote and data.quote.warnings:
-            warnings.extend(data.quote.warnings)
+        if h and h.warnings:
+            warnings.extend(h.warnings)
+        if q and q.warnings:
+            warnings.extend(q.warnings)
         warnings.extend(data.warnings)
         warnings.extend(data.errors)
         warnings.extend(combined.warnings)
@@ -274,18 +332,34 @@ class ResearchHub:
             status = "actual"
         if data.asset_type == "fund" and data.fund_snapshot and data.fund_snapshot.quality == "estimated":
             status = "estimated"
-        elif status == "actual" and (not q_ok or combined.quality == "estimated"):
+        if q and (not q.reliable or q.freshness in ("stale", "unknown")):
+            if status == "actual":
+                status = "derived"
+        if conflicts and status == "actual":
             status = "derived"
-        freshness = data.quote.freshness if data.quote else "unknown"
+        if combined.quality == "estimated" and status == "actual":
+            status = "derived"
+        freshness = q.freshness if q else "unknown"
         sources = list(data.sources)
-        for obj in (data.quote, data.history, data.fund_snapshot, data.futures_curve):
+        for obj in (q, h, data.fund_snapshot, data.futures_curve):
             if obj and getattr(obj, "source", ""):
                 sources.append(obj.source)
+        confidence_values = [x.source_confidence for x in (q, h) if x and x.source_confidence > 0]
+        provenance = {
+            "quote": q.raw.get("_data_integrity", {}) if q else {},
+            "history": {"validated": h.validated if h else False,
+                        "source_count": h.source_count if h else 0,
+                        "source_confidence": h.source_confidence if h else 0.0,
+                        "source_observations": h.source_observations if h else [],
+                        "conflicts": h.conflicts if h else []},
+        }
         return DataQualityReport(
             status=status, score=round(score, 3), completeness=round(completeness, 3),
             freshness=freshness, sources=_unique([s for s in sources if s]),
-            missing=_unique(missing), warnings=_unique(warnings),
-            field_quality=field_quality,
+            missing=_unique(missing), warnings=_unique(warnings), field_quality=field_quality,
+            source_confidence=round(_mean_confidence(confidence_values), 4),
+            validated_fields=validated_fields, stale_fields=stale_fields,
+            conflicts=_unique(conflicts), provenance=provenance,
         )
 
     def _compose_report(self, symbol: str, question: str, data: CollectedData,
@@ -381,10 +455,16 @@ class ResearchHub:
                     f"概率预测：{chosen_forecast.horizon} 样本或校准不足，已弃权；"
                     "不给出方向概率与区间。")
             else:
+                validation = chosen_forecast.validation or {}
+                skill_text = (f"样本外技能 {chosen_forecast.skill_score:+.3f}，"
+                              f"方向准确率 {validation.get('direction_accuracy', 0):.0%}，"
+                              f"区间覆盖率 {validation.get('interval_coverage', 0):.0%}"
+                              if chosen_forecast.skill_score is not None else "样本外验证不足")
                 conclusions.append(
                     f"概率预测：{chosen_forecast.horizon} 上涨 {chosen_forecast.probability_up:.0%}、"
                     f"下跌 {chosen_forecast.probability_down:.0%}、中位 {chosen_forecast.median_return_pct:+.2f}%；"
-                    f"方法 {chosen_forecast.method}，样本 {chosen_forecast.sample_size}，质量 {chosen_forecast.quality}。")
+                    f"方法 {chosen_forecast.method}，样本 {chosen_forecast.sample_size}，质量 {chosen_forecast.quality}；"
+                    f"{skill_text}。")
         conclusions.append(f"证据链共 {len(ledger)} 条；报告结论均由因子与证据 ID 支撑。")
         if quality.missing:
             conclusions.append("缺失项：" + "、".join(quality.missing) + "；相关结论已降权。")
@@ -414,18 +494,20 @@ class ResearchHub:
             main_net = safe_float(data.money_flow.get("main_net_flow", data.money_flow.get("main_net")), None)
             if main_net is not None and main_net < 0:
                 counterpoints.append("价格/因子偏多，但主力资金净流出，需警惕反弹缺乏资金确认")
-        if chosen_forecast and chosen_forecast.probability_down >= 0.40:
+        if chosen_forecast and not chosen_forecast.abstain and chosen_forecast.probability_down >= 0.40:
             counterpoints.append(f"即使方向偏多，{chosen_forecast.horizon} 下跌概率仍达 "
                                  f"{chosen_forecast.probability_down:.0%}，并非单向行情")
-        if direction == "bearish" and chosen_forecast and chosen_forecast.probability_up >= 0.40:
+        if direction == "bearish" and chosen_forecast and not chosen_forecast.abstain and chosen_forecast.probability_up >= 0.40:
             counterpoints.append(f"即使方向偏空，{chosen_forecast.horizon} 上涨概率仍达 "
                                  f"{chosen_forecast.probability_up:.0%}，存在逼空/反弹风险")
 
         methodology = [
             "数据流：统一数据提供器 → 字段归一化 → 质量标记 → 因子/证据；缺失与估算值均显式标注。",
             "技术面：均线/MACD/RSI/ATR/布林带、动量、波动率、回撤、Sharpe/Sortino/VaR，按可用性加权。",
-            "概率预测：以20日动量与实现波动率为条件特征，对未来同周期收益做历史近邻加权；"
-            "向无条件分布收缩，并用样本外 Brier 与基准比较；样本不足或校准失败时弃权。",
+            "概率预测：以5/20/60日动量、20/60日波动率、均线结构、RSI、60日回撤与量比为条件特征，"
+            "对多资产历史案例做稳健缩放近邻加权、时间衰减与体制修正，并向全局分布收缩；"
+            "样本外采用扩展窗口、目标窗口剔除与 embargo，报告 Brier 技能、分折叠稳定性、"
+            "方向准确率、幅度误差和区间覆盖率；样本不足、技能为负或不稳定时弃权。",
             "新闻：标题/正文去重、来源可信度分层、事件类型与方向抽取、时间衰减；不把情绪直接等同于收益。",
             "情景：熊/基准/牛分别取分布 p05/p50/p95，概率 20%/60%/20% 表示情景覆盖权重，不是方向胜率。",
             "证据链：每条行情、财务、资金、新闻与因子均带来源、时间、质量、原文/数值摘要。",
@@ -445,7 +527,9 @@ class ResearchHub:
             data_quality=quality, evidence=ledger.all(),
             news_summary=news_summary, conclusions=conclusions,
             risks=_unique(risks)[:10], counterpoints=_unique(counterpoints)[:8],
-            methodology=methodology, warnings=warnings[:20], disclaimer=DISCLAIMER,
+            methodology=methodology, warnings=warnings[:20],
+            prediction_playbook=[dict(f.playbook) for f in forecasts if f.playbook],
+            disclaimer=DISCLAIMER,
         )
         return report
 
@@ -606,13 +690,14 @@ def quick_research(symbol: str, question: str = "", asset_type: Optional[str] = 
                    market: Optional[str] = None, history_days: int = 250,
                    include_news: bool = True, include_flow: bool = True,
                    include_fundamentals: bool = True,
-                   overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                   overrides: Optional[Dict[str, Any]] = None,
+                   regime: str = "unknown") -> Dict[str, Any]:
     """便捷入口：返回可直接 JSON 序列化的研究结果。"""
     report = ResearchHub().analyze(
         symbol, question=question, asset_type=asset_type, market=market,
         history_days=history_days, include_news=include_news,
         include_flow=include_flow, include_fundamentals=include_fundamentals,
-        overrides=overrides,
+        overrides=overrides, regime=regime,
     )
     return report.to_dict()
 

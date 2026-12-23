@@ -1,101 +1,93 @@
-# 股票研究员 v15.0 — 真实数据 + 概率预测 + 研究闭环 + 组合级研究 + 可导出报告（核心零依赖）
+# 股票研究员 v17.0 — 全球智能投研（核心零依赖）
 
 <a id="top"></a>
 
 ![封面：全球股票 智能投研 — Global Stock Researcher](assets/cover.png)
 
-> **中文** · 全球智能投研：A 股、港股、美股、基金、ETF、期货、黄金、债券的量化分析与概率预测，多源降级、证据可溯、纯标准库
+> **中文** · 全球智能投研：A 股、港股、美股、基金、ETF、期货、黄金、债券的量化分析与概率预测，多源降级、证据可溯、纯标准库。
 >
-> **English** · Global quant research: A/HK/US stocks, funds, ETFs, futures, gold and bonds with probabilistic forecasts, source failover, traceable evidence, pure stdlib
+> **English** · Global quant research: A/HK/US stocks, funds, ETFs, futures, gold and bonds with probabilistic forecasts, source failover, traceable evidence, pure stdlib.
 
-**Start here / 从这里开始** · [⚡ Quickstart / 30 秒上手](#quickstart) · [English](#english) · [Download ZIP / 下载](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) · [All 29 Skills / 全部合集](https://github.com/xiaciyiding24/xiaciyiding24)
+**Start here / 从这里开始** · [⚡ Quickstart / 30 秒上手](#quickstart) · [中文能力地图](#capability-map-zh) · [English capability map](#capability-map-en) · [English](#english) · [Download ZIP / 下载](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) · [All 29 Skills / 全部合集](https://github.com/xiaciyiding24/xiaciyiding24)
 
-**中文** · [English](#english)
+**配图与描述对应 / Images ↔ descriptions**
+
+| 内容 | 配图 |
+|---|---|
+| 双语封面（版本与关键数字） | [`assets/cover.png`](assets/cover.png) |
+| 中文说明 · 中文能力地图 | [`assets/overview-zh.png`](assets/overview-zh.png) |
+| English description · English capability map | [`assets/overview-en.png`](assets/overview-en.png) |
 
 ---
 
-<!-- quickstart:start -->
+<a id="quickstart"></a>
 ## ⚡ 30 秒上手 · 30-second quickstart
 
-**1. 让 Agent 自己装（推荐）**：把本仓库链接发给支持 `SKILL.md` 的 Agent（Claude Code / Codex / WorkBuddy 等），直接说：
+**让 Agent 自己装（推荐）**：把本仓库链接发给支持 `SKILL.md` 的 Agent（Claude Code / Codex / WorkBuddy 等），直接说：
 
-> 帮我安装这个 Skill：https://github.com/xiaciyiding24/stock-researcher。阅读 SKILL.md 后，用 stock-researcher 研究一下 600519 近期的数据和概率预测。
+> 帮我安装这个 Skill：https://github.com/xiaciyiding24/stock-researcher 。阅读 SKILL.md 后，用 stock-researcher 研究一下 600519 近期的数据、概率预测和证据链。
 
-**Let your Agent install it (English)**: send this repo URL to a `SKILL.md`-compatible Agent and say:
+**Install with your agent** — send this repo URL to a `SKILL.md`-compatible agent and say:
 
-> Install this skill: https://github.com/xiaciyiding24/stock-researcher. Read SKILL.md and help me with my first task.
+> Install this skill: https://github.com/xiaciyiding24/stock-researcher . Read SKILL.md and research 600519 — data, probabilistic forecast and evidence chain — using stock-researcher.
 
-**2. 下载 ZIP / Download ZIP**
-
-[![Download ZIP](https://img.shields.io/badge/Download_ZIP-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) [![All 29 Skills](https://img.shields.io/badge/All_29_Skills-0969da?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/xiaciyiding24)
+[![Download ZIP](https://img.shields.io/badge/Download_ZIP-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) [![All_29_Skills](https://img.shields.io/badge/All_29_Skills-0969da?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/xiaciyiding24)
 
 ⭐ [喜欢就点个 Star / Star this repo](https://github.com/xiaciyiding24/stock-researcher/stargazers) — 你的 Star 会帮助更多人发现这个 Skill。/ Your star helps more people discover it.
 
-解压后，把仓库根目录（`SKILL.md` 所在处）放进 Agent 的 Skills 目录；也可以从命令行安装：
+**手动安装 / Manual install**：
 
 ```bash
 git clone https://github.com/xiaciyiding24/stock-researcher.git
-```
+cd stock-researcher
 
-**English**: unzip the download and put the repository root (where `SKILL.md` lives) into your Agent’s skills directory, or run the git clone command above.
-
-**环境 / Requires**：zero-dependency core · optional extras in requirements-optional.txt · [完整说明 / Docs ↓](#english) · [回到顶部 / Top ↑](#top)
-<!-- quickstart:end -->
-
----
-> 纯 Python 标准库，零 pip install，覆盖 12 个全球市场。
-> 数据源：腾讯财经 + 东方财富 + 新浪/雪球/同花顺/期货交易所（免费无 Key）+ akshare/yfinance（可选增强）。
->
-> 🆕 **v14 研究闭环**：多标的批量研究对比表（带数据质量门槛）+ 两份简报差异对比
-> （评分/方向/置信度/质量/周期概率/因子/风险，判定是否实质性变化）。
-> 同时修复证据观测时间与数据截止被当前时间顶替、弃权仍展示占位概率、缓存清理不删磁盘文件等诚实性问题。
-> 版本 15.0.0（内核与研究能力层同版本）；v12 统一研究中枢与 v13 导出能力全部保留。
->
-> 🆕 **v12 研究智能中枢**：统一实时/历史获取、CSV/JSON/XLSX/PDF 摄入、新闻去重与事件抽取、
-> 股票/基金/期货多资产因子、1d/5d/1M/3M/6M 概率分布与样本外 Brier 校准、证据链、
-> Markdown/JSON 报告、`research_hub_cli.py` 与 MCP `research_brief` / `analyze_local_dataset`。
->
-> v9.8：主流知识库全覆盖 —— 12 适配器双向交互（本地兜底库 / Obsidian / 腾讯 IMA / Dify / RAGFlow / FastGPT / MaxKB /
-> 语雀 / 飞书知识库 / Notion / 思源笔记 / Logseq）：分析结果一键存档为知识笔记（内嵌机读 JSON），
-> 也可从知识库回读价格序列直接离线量化体检 + 形态匹配预测；凭证全部走环境变量，零新依赖。
->
-> v9.6：两条标红限制固化 —— ①国内直连防护：腾讯/东财接口开代理/VPN 反而会失败；v13 起改为显式开关
-> `STOCK_RESEARCHER_DIRECT_CONNECT=1` 才安装无代理 opener，导入包默认不改全局状态；
-> ②评分≠盈利保证：概率来自历史相似条件下的经验分布（样本不足会弃权），输出自动携带免责声明。
->
-> v9.5：大佬圆桌（索罗斯/费雪/达利欧/马克斯/格林布拉特/利弗莫尔 6 位大师策略，置信度加权共识）+
-> 全面性能提速（行情+K线并行拉取、批量标的并发、ATR 去重、--timing 耗时统计）。
-> v9.4：强化量化分析计算 + 语音交互 — advanced_stats（滚动指标/回撤剖析/Kelly 仓位/JB 正态性/
-> Ljung-Box/跟踪误差/上下捕获率）+ voice_interface（Windows SAPI 零依赖 TTS/STT + 口语指令引擎）。
-> v9.3：量化预测增强 — 历史形态匹配预测（股票/基金/期货通用）+ 基金尾部风险/回撤恢复/NAV 预测 +
-> 期货置信区间预测/仓位建议/展期收益 + quant_analyze_asset 接线。
-> v9.2：定期报告解读（年报/半年报/季报 同比环比 + 业绩亮点/风险 + 中文报告）。
-> v9.0 三大支柱：深度板块（RPS 相对强度/宽度/离散度/主题概念/轮动周期）+
-> 深度指数（市场体制/波动率体制/市场结构/市场内含/真实指数 PE 分位）+
-> 体制感知预测（体制条件化权重/信号共识度/宏观情景/置信度校准）+ 自上而下全景。
-> v8.0：真实 PE/PB 历史分位、组合优化、MC 增强、ML 接入、全资产量化入口、akshare。
-> v7.x 历史：QuantMetrics 统一指标、数据质量四级标记、五维信息聚合、多资产涨跌推演。
-
-## 🆕 v14 研究闭环（推荐入口）
-
-```bash
-# 多标的批量研究：对比表 + 汇总 + 失败清单（单标的失败不拖垮整批）
-python scripts/research_hub_cli.py batch --symbols "600519,hk:00700,AAPL" --format markdown
-python scripts/research_hub_cli.py batch --symbols "600519,110022,RB2610" \
-    --min-quality derived --format both --out data/reports/group
-
-# 两份简报差异：评分/方向/质量/周期概率/因子/风险，含实质性变化判定
-python scripts/research_hub_cli.py diff --old data/reports/old.json --new data/reports/new.json
-python scripts/research_hub_cli.py diff --old old.json --new new.json --fail-on-material
-```
-
-## 🆕 v12 一键研究
-
-```bash
-# 离线能力自检
+# 1) 离线自检：确认一切就绪（不联网）
 python scripts/research_hub_cli.py doctor --offline
 
-# 在线统一研究：行情/历史 + 新闻/公告 + 资金 + 基本面 + 概率预测 + 证据链
+# 2) 研究一只股票：行情 + 新闻 + 资金 + 基本面 + 概率预测 + 证据链
+python scripts/research_hub_cli.py analyze --symbol 600519 --format markdown
+
+# 3) 兼容入口：CLI 预测引擎
+python scripts/stock_predict.py 600519 --simple
+```
+
+**环境 / Requires**：Python 3.9+ · 核心纯标准库、零必需依赖（`requirements.txt` 全部为注释的可选增强：`mcp`、`python-docx`、`python-pptx`、`reportlab`、`akshare`、`yfinance` 等）· 数据源全部免费无 Key（腾讯 / 东方财富 / 新浪 / 雪球 / 同花顺 / 期货交易所；akshare、yfinance 可选增强）· 国内接口需直连，开启代理可能反而失败（显式开关 `STOCK_RESEARCHER_DIRECT_CONNECT=1`）· 不构成投资建议。
+
+---
+
+<a id="capability-map-zh"></a>
+## 中文说明
+
+![全球智能投研能力地图（中文）：多源数据层、全资产量化、案例概率预测、研究闭环、证据链与导出](assets/overview-zh.png)
+
+> 上图与本节中文描述一一对应：**12 个全球市场**、**27 个 MCP 工具**、**12 个知识库适配器**、**0 第三方依赖**、1d/5d/1M/3M/6M 概率预测、批量研究 / 简报差异 / 组合 HHI。
+
+### v17.0 这一版做了什么（能力与 API 不变）
+
+- **模块合并**：把 v16 平铺的 `<族>_<名>.py` 原子模块按职责合并回单文件——`agents` / `value_investing` / `index_analysis` / `sector_analysis` / `sentiment` / `advisor` / `analysis` / `fusion` / `core` 共 9 族，55 个旧模块并入 9 个文件；函数与类逐节点等价。`tracker` / `evolution` / `policy` 三族保留原文件。
+- **旧路径兼容**：v16 及以前的扁平模块名（如 `stock_researcher.agents_buffett`）仍可导入——由 `__init__` 的旧名代理（`meta_path finder`）转发到合并后的真实模块，`mock.patch` / `monkeypatch` 打桩依旧生效；顶层 `__getattr__` 改为表驱动懒加载，导出面与 v16 一致。
+- **精简**：删除无调用方的死代码 `import_engine.py` 与 `recommendation.py`；源目录文件数由 200 降至 150（低于平台上限 200）；修正 MCP 工具数断言 26→27；版本链统一 17.0.0。
+
+### 核心能力（v16 / v15 / v14 / v12 能力全部保留）
+
+| 能力 | 说明 | 入口 |
+|---|---|---|
+| **多源数据层** | 按市场/类别选源、逐级降级；每条结果标注来源、抓取时间与时效等级；源不可用时明确标 `unavailable`，不拿 0 价冒充 | `data_multi_source.py` · `research_data.py` |
+| **全资产量化** | 股票 / ETF / 场外基金 / 指数 / 期货（期限结构、基差、持仓、折溢价）多因子分析；12 个全球市场 | `research_analysis.py` · `quantitative_*.py` |
+| **案例概率预测** | 1d/5d/1M/3M/6M 多因子历史案例匹配 + 经验分布、分位数、方向概率与区间；purge/embargo 样本外验证；输出 Brier 技能、幅度 MAE、覆盖率、分折稳定性与复核条件，样本不足或不稳定自动弃权 | `research_case_forecasting.py` · `cases` 子命令 |
+| **研究闭环** | 多标的批量研究对比表（带数据质量门槛）；两份简报差异对比并判定实质性变化；组合级研究（加权聚合 / HHI 集中度 / 风险标记） | `research_batch.py` · `research_portfolio.py` |
+| **证据链简报** | 每条结论绑定来源、时间与数据质量；冲突信号保留而不抹平；Markdown / JSON 输出 | `research_hub.py` · `research_brief` |
+| **跟踪与行为** | 持仓金额按股数计算并持久化；预测按真实 K 线日期结算；警报稳定 ID 去重；本地行为事件与调仓频率分析 | `tracker_*.py` · `advisor.py` |
+| **报告导出** | Word / PPT / PDF / Markdown / JSON / 纯文本，纯标准库渲染 + 可选第三方引擎 | `export` / `formats` 子命令 · `export_report` |
+| **MCP 与知识库** | MCP Server 27 个工具；12 个知识库适配器双向同步（写入 + 回读离线量化） | `mcp_server.py` · `knowledge_sync.py` |
+
+### 常用命令
+
+```bash
+# 离线能力自检（不联网）
+python scripts/research_hub_cli.py doctor --offline
+
+# 在线研究：行情/历史 + 新闻/公告 + 资金 + 基本面 + 概率预测 + 证据链
 python scripts/research_hub_cli.py analyze --symbol 600519 --format markdown
 python scripts/research_hub_cli.py analyze --symbol 600519 --min-quality derived
 python scripts/research_hub_cli.py analyze --symbol 110022 --asset-type fund --format both --out data/reports/110022
@@ -104,9 +96,59 @@ python scripts/research_hub_cli.py analyze --symbol RB2610 --asset-type futures 
 # 有界实时刷新
 python scripts/research_hub_cli.py live --symbols 600519,510300,AU2502 --iterations 3 --interval 15
 
-# 分析已有 CSV/JSON/XLSX/PDF/文本
+# 分析已有 CSV / JSON / XLSX / PDF / 文本
 python scripts/research_hub_cli.py file --path data/prices.csv --symbol 600519 --format json
+
+# 案例预测：用本地历史案例库预测当前行情（完全离线）+ 样本外验证
+python scripts/research_hub_cli.py cases --library data/cases.json --path data/prices.csv --symbol 600519 --format json
+
+# 批量研究：对比表 + 汇总 + 失败清单（单标的失败不拖垮整批）
+python scripts/research_hub_cli.py batch --symbols "600519,hk:00700,AAPL" --format markdown
+python scripts/research_hub_cli.py batch --symbols "600519,110022,RB2610" --min-quality derived --format both --out data/reports/group
+
+# 组合级研究：多持仓加权聚合 / HHI 集中度 / 风险标记
+python scripts/research_hub_cli.py portfolio --symbols "600519:0.5,hk:00700:0.3,AAPL:0.2" --format markdown
+python scripts/research_hub_cli.py portfolio --file holdings.csv --min-quality derived --format both --out data/reports/portfolio
+
+# 两份简报差异：评分/方向/质量/周期概率/因子/风险，含实质性变化判定
+python scripts/research_hub_cli.py diff --old data/reports/old.json --new data/reports/new.json
+python scripts/research_hub_cli.py diff --old old.json --new new.json --fail-on-material
+
+# 导出能力自检 / 把已保存的 JSON 简报转成其他格式
+python scripts/research_hub_cli.py formats
+python scripts/research_hub_cli.py export --path report.json --format docx --out report.docx
 ```
+
+### 30 秒上手（兼容入口 `stock_predict.py`）
+
+```bash
+python scripts/stock_predict.py --test                # 离线自检
+python scripts/stock_predict.py 600519 --simple       # 查看一只股票
+python scripts/stock_predict.py 600519 --simple --quick   # 快速模式（跳过耗时计算）
+```
+
+### 常用命令速查（`stock_predict.py`）
+
+| 场景 | 命令 |
+|------|------|
+| A 股单股 | `python scripts/stock_predict.py 600519` |
+| 港股 | `python scripts/stock_predict.py hk:00700 --simple` |
+| 美股 | `python scripts/stock_predict.py us:AAPL --simple` |
+| 全球指数 | `python scripts/stock_predict.py idx:N225 --simple` |
+| 黄金期货 | `python scripts/stock_predict.py gold:comex --simple` |
+| 批量多市场 | `python scripts/stock_predict.py "600519,hk:00700,us:AAPL"` |
+| JSON 输出 | `python scripts/stock_predict.py 600519 --json` |
+| 板块 RPS 排名 | `python scripts/stock_predict.py --sector-ranking cn` |
+| 市场体制 | `python scripts/stock_predict.py --index-regime sh000001` |
+| 宏观情景 | `python scripts/stock_predict.py --scenario` |
+| 自上而下全景 | `python scripts/stock_predict.py --topdown cn` |
+| 大佬圆桌 | `python scripts/stock_predict.py --masters 600519` |
+| 批量并行 + 耗时 | `python scripts/stock_predict.py "600519,000858" --timing` |
+| 知识库状态 | `python scripts/stock_predict.py --kb` |
+| 保存到知识库 | `python scripts/stock_predict.py --kb-save 600519`（可加 `--kb-target` 指定 12 适配器） |
+| 知识库检索 | `python scripts/stock_predict.py --kb-search 茅台` |
+| 知识库回读量化 | `python scripts/stock_predict.py --kb-quant 茅台`（离线体检 + 形态预测） |
+| 语音交互（源码树） | `python run_voice.py` 或 `python scripts/stock_predict.py --voice`；需 `STOCK_RESEARCHER_ENABLE_VOICE=1`，该模块不在上架包内 |
 
 ### Python 一行调用
 
@@ -117,98 +159,22 @@ print(result["executive_summary"])
 print(result["forecasts"])
 ```
 
-### 新增 MCP 工具
-
-- `research_brief`：统一研究简报（JSON/Markdown）。
-- `analyze_local_dataset`：本地数据集分析。
-- `export_report` / `list_export_formats`：报告导出与格式能力自检。
-- `research_batch`：多标的批量研究对比表。
-- `diff_research_reports`：两份简报差异与实质性变化判定。
-
-## 30 秒上手
-
-```bash
-# 1. 离线自检（确认一切就绪）
-python scripts/stock_predict.py --test
-
-# 2. 查看一只股票
-python scripts/stock_predict.py 600519 --simple
-
-# 3. 快速模式（跳过耗时计算，适合批量使用）
-python scripts/stock_predict.py 600519 --simple --quick
-```
-
-## 常用命令
-
-| 场景 | 命令 |
-|------|------|
-| A股单股 | `python scripts/stock_predict.py 600519` |
-| 港股 | `python scripts/stock_predict.py hk:00700 --simple` |
-| 美股 | `python scripts/stock_predict.py us:AAPL --simple` |
-| 全球指数 | `python scripts/stock_predict.py idx:N225 --simple` |
-| 黄金期货 | `python scripts/stock_predict.py gold:comex --simple` |
-| 批量多市场 | `python scripts/stock_predict.py "600519,hk:00700,us:AAPL"` |
-| JSON 输出 | `python scripts/stock_predict.py 600519 --json` |
-| 板块RPS排名 (v9.0) | `python scripts/stock_predict.py --sector-ranking cn` |
-| 市场体制 (v9.0) | `python scripts/stock_predict.py --index-regime sh000001` |
-| 宏观情景 (v9.0) | `python scripts/stock_predict.py --scenario` |
-| 自上而下全景 (v9.0) | `python scripts/stock_predict.py --topdown cn` |
-| 语音交互 (v9.4，源码树) | `python run_voice.py` 或 `python scripts/stock_predict.py --voice`；需 `STOCK_RESEARCHER_ENABLE_VOICE=1`，且该模块不在上架包内 |
-| 量化一站式体检 (v9.4) | `python -c "from stock_researcher import quick_advanced_stats; print(quick_advanced_stats([100,101,103,102,105]))"` |
-| 大佬圆桌 (v9.5) | `python scripts/stock_predict.py --masters 600519` |
-| 批量并行+耗时 (v9.5) | `python scripts/stock_predict.py "600519,000858" --timing` |
-| 知识库状态 (v9.8) | `python scripts/stock_predict.py --kb` |
-| 保存到知识库 (v9.8) | `python scripts/stock_predict.py --kb-save 600519` （可加 `--kb-target` 指定 12 适配器） |
-| 知识库检索 (v9.8) | `python scripts/stock_predict.py --kb-search 茅台` |
-| 知识库回读量化 (v9.8) | `python scripts/stock_predict.py --kb-quant 茅台`（离线体检+形态预测） |
-| 语音存档知识库 (v9.8，源码树) | `python run_voice.py` 后说：“把茅台保存到 ragflow 知识库”；口语指令解析器 `voice_command.py` 随包交付 |
-
-## 知识库交互（v9.8，12 适配器）
-
-| 适配器 | 说明 | 凭证 |
-|---|---|---|
-| `local` | 本地兜底库 `data/knowledge_base/`，MD5 幂等 | 无需 |
-| `obsidian` | 直写 Vault 目录（Markdown + frontmatter） | `OBSIDIAN_VAULT_PATH` 或 `config/knowledge_config.json` |
-| `ima` | 腾讯 IMA OpenAPI（笔记创建→知识库关联→检索） | `IMA_OPENAPI_CLIENTID` / `IMA_OPENAPI_APIKEY` |
-| `dify` | Dify Knowledge API（create/update/retrieve） | `DIFY_API_KEY`（可选 `DIFY_BASE_URL`/`DIFY_DATASET_ID`） |
-| `ragflow` | RAGFlow 开源 RAG（dataset 定位/创建 + multipart 上传 + 语义检索） | `RAGFLOW_API_KEY`（可选 `RAGFLOW_BASE_URL`） |
-| `fastgpt` | FastGPT（虚拟集合 + pushData 全文入库 + 语义检索） | `FASTGPT_API_KEY`（可选 `FASTGPT_BASE_URL`） |
-| `maxkb` | MaxKB（web 文档入库 + hit_test 命中检索） | `MAXKB_API_KEY`（可选 `MAXKB_BASE_URL`） |
-| `yuque` | 语雀（同名文档新建/PUT 更新 + 全站检索） | `YUQUE_TOKEN` + `YUQUE_REPO`（或 `YUQUE_LOGIN`+`YUQUE_REPO_NAME`） |
-| `feishu` | 飞书知识库（租户令牌 + wiki 建节点 + 正文写入） | `FEISHU_APP_ID` / `FEISHU_APP_SECRET`（可选 `FEISHU_WIKI_SPACE_ID`） |
-| `notion` | Notion（新建页面，同名幂等追加） | `NOTION_API_KEY` + `NOTION_PARENT_PAGE_ID` |
-| `siyuan` | 思源笔记（本地内核 API，笔记本定位 + Markdown 直写 + 全文检索） | 无需（可选 `SIYUAN_URL`/`SIYUAN_TOKEN`/`SIYUAN_NOTEBOOK`） |
-| `logseq` | Logseq 图谱（直写 `pages/*.md`，索引外置不污染图谱） | `LOGSEQ_GRAPH_PATH` |
-
-保存的笔记内嵌机读 JSON（价格序列/评分/蒙特卡洛），`--kb-quant` 据此离线跑 QuantMetrics 体检 +
-历史形态匹配预测，无需重新联网拉行情。同步日志存 `data/knowledge_sync_log.json`（保留 200 条）。
-
-## 代码格式速查
-
-| 市场 | 格式 | 示例 |
-|------|------|------|
-| A股 | 6 位数字 | `600519` `cn:600519` |
-| 港股 | hk: + 代码 | `hk:00700` `00700.HK` |
-| 美股 | us: + 代码 | `us:AAPL` `AAPL.US` |
-| 全球指数 | idx: + 指数码 | `idx:N225` `idx:SPX` `idx:上证指数` |
-| 商品期货 | 品种:交易所 | `gold:comex` `crude:wti` |
-
-## 功能速查
+### 功能速查（顶层导出）
 
 ```python
 # 价值投资分析
-from stock_researcher.value_investing_decision_integration import ValueInvestingDecision
-print(ValueInvestingDecision.format_report(ValueInvestingDecision().analyze('600519')))
+from stock_researcher.value_investing import ValueInvestingDecision
+print(ValueInvestingDecision.format_report(ValueInvestingDecision().analyze("600519")))
 
 # 基金十维评分
 from pkg.fund_analyzer import score_fund_v3
-print(score_fund_v3('110022'))
+print(score_fund_v3("110022"))
 
 # 多资产推演（股票/基金/期货/指数）
 from stock_researcher import quick_forecast, detect_asset_type
-print(detect_asset_type('fund:110022'))     # → fund
-print(detect_asset_type('etf:510300'))      # → fund
-print(quick_forecast('fund:110022')['direction'])
+print(detect_asset_type("fund:110022"))     # → fund
+print(detect_asset_type("etf:510300"))      # → fund
+print(quick_forecast("fund:110022")["direction"])
 
 # 统一量化体检（纯标准库）
 from stock_researcher import compute_quant_metrics, format_quant_metrics
@@ -220,210 +186,289 @@ print(format_quant_metrics(metrics))
 
 # 投资筛选（PE<20 且 ROE>15 的港股）
 from stock_researcher.screening import UnifiedScreener
-r = UnifiedScreener().screen_stocks({'pe_max': 20, 'roe_min': 15}, market='hk')
-print(r[:5])
+print(UnifiedScreener().screen_stocks({"pe_max": 20, "roe_min": 15}, market="hk")[:5])
 
 # 舆情监控
-from stock_researcher.sentiment_sentiment_engine import UnifiedSentimentEngine
-print(UnifiedSentimentEngine().analyze_stock('00700', 'hk'))
+from stock_researcher.sentiment import UnifiedSentimentEngine
+print(UnifiedSentimentEngine().analyze_stock("00700", "hk"))
 
 # 回测验证
 from stock_researcher.evolution_backtest_engine import BacktestEngine
-print(BacktestEngine('00700', 'hk').run_and_report())
+print(BacktestEngine("00700", "hk").run_and_report())
 
-# ── v9.0 深度板块 / 深度指数 / 体制感知预测 ──
+# 深度板块：RPS 相对强度 / 宽度 / 主题概念 / 轮动周期
+from stock_researcher import rps_ranking, analyze_breadth, list_themes, analyze_theme, detect_cycle_stage
+print([(r.sector, r.rps_score, r.rps_percentile, r.rs_trend) for r in rps_ranking("cn")[:5]])
+print(analyze_breadth("电子").health, analyze_theme("AI算力", "cn")["strength"].rps_score)
+print(detect_cycle_stage("cn").stage)
 
-# 板块相对强度 RPS 排名（真实成分股 vs 沪深300，含百分位）
-from stock_researcher import rps_ranking
-ranking = rps_ranking("cn")
-print([(r.sector, r.rps_score, r.rps_percentile, r.rs_trend) for r in ranking[:5]])
-
-# 板块宽度（%在MA20/50/200、新高新低、Zweig推动、背离）
-from stock_researcher import analyze_breadth
-b = analyze_breadth("电子")
-print(b.pct_above_ma20, b.health, b.breadth_thrust, b.divergence)
-
-# 主题概念板块（AI算力/人形机器人/低空经济/固态电池/氢能/创新药...）
-from stock_researcher import list_themes, analyze_theme
-print(list_themes("cn"))
-print(analyze_theme("AI算力", "cn")["strength"].rps_score)
-
-# 轮动周期阶段（美林时钟）
-from stock_researcher import detect_cycle_stage
-stage = detect_cycle_stage("cn")
-print(stage.stage, stage.favored_sectors)
-
-# 指数市场体制（牛/熊/震荡+概率）
-from stock_researcher import classify_market_regime
-reg = classify_market_regime("sh000001")
-print(reg.regime, reg.probabilities, reg.regime_score)
-
-# 波动率体制 / 市场结构 / 市场内含
-from stock_researcher import analyze_volatility, analyze_market_structure, \
-    analyze_market_internals
+# 深度指数：市场体制 / 波动率体制 / 市场结构 / 市场内含 / 真实 PE 分位
+from stock_researcher import (classify_market_regime, analyze_volatility,
+                              analyze_market_structure, analyze_market_internals,
+                              classify_index_valuation)
+print(classify_market_regime("sh000001").regime)
 print(analyze_volatility("sh000001").regime)
 print(analyze_market_structure("sh000001").trend_structure)
 print(analyze_market_internals("sh000300").mcclellan)
-
-# 指数真实 PE 历史分位（多级降级，无分位不编造）
-from stock_researcher import classify_index_valuation
 iv = classify_index_valuation("sh000300")
 print(iv.pe, iv.pe_percentile, iv.valuation_label, iv.data_mode)
 
-# 体制感知预测（regime="auto" 一键开启；默认 None 与 v8.0 一致）
-from stock_researcher.fusion_multi_horizon_forecaster import MultiHorizonForecaster
+# 体制感知预测 / 宏观情景 / 自上而下全景
+from stock_researcher.fusion import MultiHorizonForecaster
 fc = MultiHorizonForecaster().forecast_stock("600519", regime="auto")
 print(fc.regime, fc.horizons["1M"].direction, fc.horizons["1M"].confidence)
-
-# 宏观情景概率加权 + 预测校准
-from stock_researcher import analyze_scenarios, calibrate_confidence
-rep = analyze_scenarios(0.08, 0.20)
-print(rep.weighted_return, rep.tail_risk, rep.upside_probability)
+from stock_researcher import analyze_scenarios, calibrate_confidence, build_topdown
+print(analyze_scenarios(0.08, 0.20).weighted_return)
 print(calibrate_confidence(0.7, horizon="1M"))
-
-# 自上而下市场全景（宏观→板块→指数 一条线）
-from stock_researcher import build_topdown
 print(build_topdown("cn").summary)
 
-# ── v9.2 定期报告解读（年报/半年报/季报 同比环比+亮点风险）──
+# 定期报告解读（年报/半年报/季报 同比环比 + 亮点风险）
 from stock_researcher import interpret_report, format_report
-rep = interpret_report("600519", period="2024")   # "2024"=年报；"2025Q3"/"2025H1" 亦可
+rep = interpret_report("600519", period="2024")
 print(rep.verdict, rep.metrics["revenue_yoy"], rep.metrics["net_profit_yoy"])
 print(format_report(rep))
 
-# ── v9.4 高级量化统计 + 语音交互（零依赖）──
+# 高级量化统计（滚动指标 / 回撤剖析 / 凯利仓位 / 一站式体检）
 from stock_researcher import rolling_metrics, drawdown_report, kelly_fraction, quick_advanced_stats
-rolling_metrics(prices, window=60)     # 滚动年化收益/波动/Sharpe/回撤
-drawdown_report(prices)                # Top-N 回撤剖析：深度/谷底/恢复期
-kelly_fraction(0.55, 1.8)              # 凯利仓位（默认半凯利封顶 25%）
-quick_advanced_stats(prices)           # 一站式体检：统计检验+仓位建议+业绩归因
+rolling_metrics(prices, window=60)
+drawdown_report(prices)
+kelly_fraction(0.55, 1.8)
+quick_advanced_stats(prices)
 
-from stock_researcher import parse_voice_command, VoiceResearchChat
-parse_voice_command("预测茅台")          # {'intent':'predict','code':'600519',...}
-# 语音循环（源码树）：python run_voice.py（或 stock_predict.py --voice；STT 不可用自动降级文本输入）
-# 语音说“大佬们怎么看茅台” → intent='masters' 直接进入圆桌（v9.5）
-
-# ── v9.5 大佬圆桌（6 位大师策略共识参考面板）──
+# 大佬圆桌（6 位大师策略共识参考面板）
 from stock_researcher import MasterInput, MasterCouncil
 inp = MasterInput.from_market(code="600519", price=1500, pe=22, roe=30, closes=prices)
-rep = MasterCouncil().analyze(inp)      # 置信度×权重共识分 + 多空一致度 + 最乐观/最谨慎代表
-print(MasterCouncil.format(rep))        # 中文圆桌报告（数据缺失诚实降级不编造）
+rep = MasterCouncil().analyze(inp)
+print(MasterCouncil.format(rep))
+
+# 口语指令解析（纯文本随包交付）
+from stock_researcher import parse_voice_command
+print(parse_voice_command("预测茅台"))
 ```
 
-## 主要功能模块
+> v17 起 `value_investing` / `fusion` / `sentiment` / `index_analysis` / `sector_analysis` / `agents` / `analysis` / `advisor` / `core` 为合并后的单文件模块；v16 及以前的扁平模块名（如 `stock_researcher.value_investing_decision_integration`）仍可导入。
+
+### 知识库交互（12 适配器）
+
+| 适配器 | 说明 | 凭证 |
+|---|---|---|
+| `local` | 本地兜底库 `data/knowledge_base/`，MD5 幂等 | 无需 |
+| `obsidian` | 直写 Vault 目录（Markdown + frontmatter） | `OBSIDIAN_VAULT_PATH` 或 `config/knowledge_config.json` |
+| `ima` | 腾讯 IMA OpenAPI（笔记创建→知识库关联→检索） | `IMA_OPENAPI_CLIENTID` / `IMA_OPENAPI_APIKEY` |
+| `dify` | Dify Knowledge API（create/update/retrieve） | `DIFY_API_KEY`（可选 `DIFY_BASE_URL` / `DIFY_DATASET_ID`） |
+| `ragflow` | RAGFlow 开源 RAG（dataset 定位/创建 + multipart 上传 + 语义检索） | `RAGFLOW_API_KEY`（可选 `RAGFLOW_BASE_URL`） |
+| `fastgpt` | FastGPT（虚拟集合 + pushData 全文入库 + 语义检索） | `FASTGPT_API_KEY`（可选 `FASTGPT_BASE_URL`） |
+| `maxkb` | MaxKB（web 文档入库 + hit_test 命中检索） | `MAXKB_API_KEY`（可选 `MAXKB_BASE_URL`） |
+| `yuque` | 语雀（同名文档新建/PUT 更新 + 全站检索） | `YUQUE_TOKEN` + `YUQUE_REPO`（或 `YUQUE_LOGIN` + `YUQUE_REPO_NAME`） |
+| `feishu` | 飞书知识库（租户令牌 + wiki 建节点 + 正文写入） | `FEISHU_APP_ID` / `FEISHU_APP_SECRET`（可选 `FEISHU_WIKI_SPACE_ID`） |
+| `notion` | Notion（新建页面，同名幂等追加） | `NOTION_API_KEY` + `NOTION_PARENT_PAGE_ID` |
+| `siyuan` | 思源笔记（本地内核 API，笔记本定位 + Markdown 直写 + 全文检索） | 无需（可选 `SIYUAN_URL` / `SIYUAN_TOKEN` / `SIYUAN_NOTEBOOK`） |
+| `logseq` | Logseq 图谱（直写 `pages/*.md`，索引外置不污染图谱） | `LOGSEQ_GRAPH_PATH` |
+
+保存的笔记内嵌机读 JSON（价格序列/评分/蒙特卡洛），`--kb-quant` 据此离线跑 QuantMetrics 体检 + 历史形态匹配预测，无需重新联网拉行情。同步日志存 `data/knowledge_sync_log.json`（保留 200 条）。
+
+### 代码格式速查
+
+| 市场 | 格式 | 示例 |
+|------|------|------|
+| A 股 | 6 位数字 | `600519` `cn:600519` |
+| 港股 | hk: + 代码 | `hk:00700` `00700.HK` |
+| 美股 | us: + 代码 | `us:AAPL` `AAPL.US` |
+| 全球指数 | idx: + 指数码 | `idx:N225` `idx:SPX` `idx:上证指数` |
+| 商品期货 | 品种:交易所 | `gold:comex` `crude:wti` |
+| 基金 / ETF | fund: / etf: + 代码 | `fund:110022` `etf:510300` |
+
+### MCP Server（27 个工具）
+
+| 分组 | 工具 |
+|---|---|
+| 行情与数据 | `get_stock_quote` · `get_fund_nav` · `get_futures_quote` · `get_macro_data` · `list_data_sources` |
+| AI 深度分析 | `ai_analyze_stock` · `ai_analyze_fund` · `ai_analyze_market_regime` · `ai_analyze_master_council` · `ai_analyze_macro_outlook` · `ai_analyze_risk_report` · `ai_analyze_sector_rotation` · `ai_analyze_futures` · `ai_analyze_money_flow` · `ai_analyze_index_forecast` · `ai_analyze_portfolio` |
+| 大师圆桌与预测 | `run_master_council` · `quick_predict` · `predict_multi_horizon` |
+| 研究闭环 | `research_brief` · `analyze_local_dataset` · `research_batch` · `research_portfolio` · `diff_research_reports` |
+| 报告导出 | `export_report` · `list_export_formats` |
+| 状态 | `get_skill_status` |
+
+接入方式：`{"mcpServers": {"stock-researcher": {"command": "python", "args": ["mcp_server.py"]}}}`（在仓库根目录启动；`mcp` 为可选依赖 `pip install "mcp>=1.0.0,<2"`）。
+
+### 主要功能模块（v17 布局）
 
 | 模块 | 说明 | 依赖 |
 |------|------|------|
-| **stock_predict.py** | CLI 预测引擎（12项指标+蒙特卡洛+七维评分） | 零依赖 |
-| **value_investing/** | DCF估值+护城河+财务健康+管理层+行业分析 | 零依赖 |
-| **fund_analyzer** | 基金十维评分+VaR+风格漂移检测 | 零依赖 |
-| **fusion/** | 多周期预测（1d~6M，10维信号融合） | 零依赖 |
-| **screening.py** | 多市场多条件筛选+6套预设策略 | 零依赖 |
-| **sentiment/** | 新闻+论坛+研报舆情监控 | 零依赖 |
-| **agents/** | 巴菲特/格雷厄姆/林奇 + v9.5 索罗斯/费雪/达利欧/马克斯/格林布拉特/利弗莫尔圆桌共识 | 零依赖 |
-| **quantitative/** | GARCH/10因子/配对交易/ML预测 + v9.0 宏观情景引擎 | 可选 numpy |
-| **sector_analysis/** (v9.0) | RPS相对强度/宽度/离散度/主题概念/轮动周期 | 零依赖 |
-| **index_analysis/** (v9.0) | 市场体制/波动率体制/市场结构/内含/McClellan/真实PE分位 | 零依赖 |
-| **fusion/regime_overlay** (v9.0) | 体制条件化权重+熊市动量折扣（regime="auto"） | 零依赖 |
-| **evolution/calibration** (v9.0) | 预测置信度校准（可靠性曲线+Brier） | 零依赖 |
-| **analysis/top_down** (v9.0) | 自上而下市场全景报告 | 零依赖 |
-| **research/financial_report** (v9.2) | 定期报告解读（年报/半年报/季报 同比环比+亮点风险） | 零依赖 |
-| **quantitative/pattern_predictor** (v9.3) | 历史形态匹配预测（股票/基金/期货通用） | 零依赖 |
-| **quantitative/advanced_stats** (v9.4) | 滚动指标/回撤剖析/仓位计算/统计检验/业绩归因 | 零依赖 |
-| **voice_command / voice_interface** (v9.4) | 纯文本口语指令解析随包交付；SAPI TTS/STT 会话模块只在源码树，起 PowerShell 需显式授权 | 零依赖 |
-| **agents/master_council** (v9.5) | 大佬圆桌：6 策略统一快照评分 + 置信度加权共识 + 多空一致度 | 零依赖 |
-| **性能优化** (v9.5) | 行情+K线并行拉取/批量标的并发/ATR 去重/--timing | 零依赖 |
+| **scripts/stock_predict.py** | CLI 预测引擎（12 项指标 + 蒙特卡洛 + 七维评分，兼容入口） | 零依赖 |
+| **scripts/research_hub_cli.py** | ★ 统一研究 CLI（analyze / batch / diff / portfolio / cases / live / file / export / doctor） | 零依赖 |
+| **stock_researcher/value_investing.py** | DCF 估值 + 护城河 + 财务健康 + 管理层 + 行业分析 | 零依赖 |
+| **stock_researcher/fusion.py** | 多周期预测（1d~6M，10 维信号融合）+ 体制条件化权重 | 零依赖 |
+| **stock_researcher/sector_analysis.py** | RPS 相对强度 / 宽度 / 离散度 / 主题概念 / 轮动周期 | 零依赖 |
+| **stock_researcher/index_analysis.py** | 市场体制 / 波动率体制 / 市场结构 / 内含 / McClellan / 真实 PE 分位 | 零依赖 |
+| **stock_researcher/sentiment.py** | 新闻 + 论坛 + 研报舆情监控 | 零依赖 |
+| **stock_researcher/agents.py** | 巴菲特/格雷厄姆/林奇 + 索罗斯/费雪/达利欧/马克斯/格林布拉特/利弗莫尔圆桌共识 | 零依赖 |
+| **stock_researcher/advisor.py** | 组合优化 / 用户画像 / 行为分析 | 零依赖 |
+| **stock_researcher/analysis.py** | 五维分析 / 资产预测 / 自上而下全景 | 零依赖 |
+| **stock_researcher/core.py** | 核心分析器 / 技术面 / 估值 / 预测引擎 | 零依赖 |
+| **stock_researcher/research_*.py** | 研究中枢 / 批量 / 组合 / 案例预测 / 导出 / 证据契约 | 零依赖 |
+| **stock_researcher/quantitative_*.py** | GARCH / 因子 / 配对交易 / 期货 / 债券 / 高级统计 | 可选 numpy |
+| **stock_researcher/knowledge_sync.py** | 12 个知识库适配器双向同步 | 零依赖 |
+| **pkg/fund_analyzer.py** | 基金十维评分 + VaR + 风格漂移检测 | 零依赖 |
 
-## ⚠️ 重要提示（必读）
+### ⚠️ 重要提示（必读）
 
 | 限制 | 说明 |
 |------|------|
-| 🔴 **需国内直连** | 数据源为腾讯/东财国内接口，**开启代理反而会失败**（会走海外 IP 被拒） |
-| 🟡 **时效分层** | 公开接口通常有延迟；v12 每条数据标 `freshness`（realtime/delayed/closing/estimated/stale），不承诺逐笔实时 |
+| 🔴 **需国内直连** | 数据源为腾讯/东财国内接口，**开启代理反而会失败**（会走海外 IP 被拒）；需要无代理访问时显式设置 `STOCK_RESEARCHER_DIRECT_CONNECT=1` |
+| 🟡 **时效分层** | 公开接口通常有延迟；每条数据标 `freshness`（realtime/delayed/closing/estimated/stale）与 `as_of`，不承诺逐笔实时 |
 | 🟡 **评分≠盈利预测** | 评分是综合打分，**不等于**上涨概率；概率字段另有出处（经验分布 + 可选校准），**不保证未来** |
 | 🟡 **不构成投资建议** | 仅供学习参考，买卖决策自行负责 |
 | 🟡 **akshare 可选** | 部分高级功能需要 `pip install akshare`，未装自动降级 |
 
-## ❓ 常见问题与避坑指南
+### ❓ 常见问题与避坑指南
 
-### Q1: 开了代理（VPN）后数据获取失败？
-**A**: 腾讯/东财数据源只接受国内 IP，**开启代理反而会失败**。解决方案：关闭代理后再运行，或设置代理绕过国内地址。
+**Q1: 开了代理（VPN）后数据获取失败？**
+腾讯/东财数据源只接受国内 IP，开启代理反而会失败。关闭代理后再运行，或设置代理绕过国内地址；代码层面可设 `STOCK_RESEARCHER_DIRECT_CONNECT=1` 显式安装无代理 opener。
 
-### Q2: 港股/美股代码怎么写？
-**A**: 必须加市场前缀：
+**Q2: 港股/美股代码怎么写？** 必须加市场前缀：
 ```bash
 python scripts/stock_predict.py hk:00700      # 港股腾讯
 python scripts/stock_predict.py us:AAPL        # 美股苹果
 python scripts/stock_predict.py "600519,hk:00700,us:AAPL"  # 批量
 ```
 
-### Q3: 全球指数代码怎么写？
-**A**: 用 `idx:` 前缀 + 指数代码：
+**Q3: 全球指数代码怎么写？** 用 `idx:` 前缀 + 指数代码：
 ```bash
 python scripts/stock_predict.py idx:N225       # 日经225
 python scripts/stock_predict.py idx:SPX        # 标普500
 python scripts/stock_predict.py idx:上证指数    # 中文名也行
 ```
 
-### Q4: 预测评分 70 分是不是一定会涨？
-**A**: **不是。** 评分 70 只是综合打分，不代表 70% 的上涨概率；概率要看报告里的概率字段（经验分布 + 可选校准），且不保证未来。请结合基本面、政策、市场情绪综合判断。
+**Q4: 预测评分 70 分是不是一定会涨？** 不是。评分 70 只是综合打分，不代表 70% 的上涨概率；概率要看报告里的概率字段（经验分布 + 可选校准），且不保证未来。
 
-### Q5: 返回的数据是实时的吗？
-**A**: 不承诺逐笔实时。腾讯/东财等公开接口通常有数秒延迟，非交易时段返回收盘价；v12 会在报告与 JSON 中标注来源、抓取时间、`freshness` 和 `as_of`。高频交易请使用有授权的专业行情。
+**Q5: 返回的数据是实时的吗？** 不承诺逐笔实时。腾讯/东财等公开接口通常有数秒延迟，非交易时段返回收盘价；报告与 JSON 会标注来源、抓取时间、`freshness` 和 `as_of`。高频交易请使用有授权的专业行情。
 
-### Q6: akshare 相关功能报错？
-**A**: akshare 是可选依赖，未安装时自动降级。如需使用：`pip install akshare`
+**Q6: akshare 相关功能报错？** akshare 是可选依赖，未安装时自动降级。如需使用：`pip install akshare`。
 
-### Q7: 速度太慢怎么办？
-**A**: 使用 `--quick` 模式跳过蒙特卡洛模拟和全球风险偏好获取，速度提升约 60%：
-```bash
-python scripts/stock_predict.py 600519 --simple --quick
-```
+**Q7: 速度太慢怎么办？** 使用 `--quick` 模式跳过蒙特卡洛模拟和全球风险偏好获取：`python scripts/stock_predict.py 600519 --simple --quick`。
 
-### Q8: 如何判断工具是否正常工作？
-**A**: 先跑 `python scripts/research_hub_cli.py doctor --offline`，再跑 `python scripts/stock_predict.py --test`。
+**Q8: 如何判断工具是否正常工作？** 先跑 `python scripts/research_hub_cli.py doctor --offline`，再跑 `python scripts/stock_predict.py --test`。
 
-### Q9: 为什么有些股票分析结果为空？
-**A**: 可能原因：1）代码格式错误（港股/美股需加前缀）；2）该股票在腾讯/东财无数据；3）网络问题。先用 `--test` 确认环境正常。
+**Q9: 为什么有些股票分析结果为空？** 可能原因：1）代码格式错误（港股/美股需加前缀）；2）该股票在腾讯/东财无数据；3）网络问题。先用 `--test` 确认环境正常。
 
-### Q10: 能分析期货/期权吗？
-**A**: v12 支持国内商品/金融期货真实报价、基差、期限结构、持仓与概率预测；期权仍不在承诺范围内。
+**Q10: 能分析期货/期权吗？** 支持国内商品/金融期货真实报价、基差、期限结构、持仓与概率预测；期权仍不在承诺范围内。
 
-## 目录结构
+### 目录结构
 
 ```
 stock-researcher/
-├── SKILL.md              # Agent 触发指南
-├── README.md             # 本文件
-├── run_voice.py          # v9.4 语音交互入口（--text/--no-tts）—— 只在源码树，上架包不含
+├── SKILL.md                    # Agent 触发指南（frontmatter 含中英文描述与 auto_trigger）
+├── README.md                   # 中英文说明 + 能力地图 + 快速上手
+├── assets/                     # README 配图：cover.png / overview-zh.png / overview-en.png
+├── agents/                     # 专家包 Agent 定义
 ├── scripts/
-│   ├── stock_predict.py       # CLI 预测引擎（兼容入口）
-│   └── research_hub_cli.py    # ★ 一键研究 CLI（analyze/batch/diff/live/file/doctor）
-├── stock_researcher/          # 核心模块库（含 research_contracts/data/analysis/hub/batch）
-├── pkg/                       # 基金分析 + HTTP 工具
-├── config/                    # 配置文件
-└── tests/                     # 测试用例（全量见 pytest 输出）
+│   ├── stock_predict.py        # CLI 预测引擎（兼容入口）
+│   └── research_hub_cli.py     # ★ 一键研究 CLI（analyze/batch/diff/portfolio/cases/live/file/export/doctor）
+├── stock_researcher/           # 核心模块库（v17 合并为 9 族单文件 + 数据/量化/研究/导出模块）
+├── pkg/                        # 基金分析 + HTTP 工具
+├── config/                     # 配置文件（settings.json / api_keys.json 模板）
+├── mcp_server.py               # MCP Server（27 个工具）
+├── clean.py                    # 交付前清理与出包脚本（--dry-run / --zip / --upload-text）
+├── tests/                      # 测试用例（1,232 例，含版本链/交付合规闸门）
+└── requirements.txt            # 核心零依赖，可选增强以注释登记
 ```
 
-## 免责声明
+### 测试与交付
+
+- **测试**：`python -m pytest tests -q`（本机 Windows / Python 3.13 实测 **1,219 passed, 13 skipped**，共 1,232 例；跳过的为依赖可选模块或用例自带跳过条件的条目）。
+- **交付合规**：`python clean.py --dry-run` 自检——源目录候选 **150** 个文件（低于 200 上限）；技能包剔除 `tests/`、构建脚本与语音/外部 MCP 模块后 **104** 个文件 / 约 **2.7 MB**（低于 3 MB 上限）。
+- **出包**：
+
+```bash
+python clean.py --dry-run        # 只列问题项
+python clean.py --zip            # 出技能包 zip（产物落在包外）
+python clean.py --upload-text    # 展开为纯文本上传目录（平台禁用 zip 时）
+python clean.py --verify-upload <目录>   # 按平台规则校验待上传目录
+```
+
+### 免责声明
 
 > ⚠️ **本工具仅供学习参考，不构成任何形式的投资建议。** 股市有风险，投资需谨慎。
 
-****
-
+<a id="english"></a>
 ## English
 
-**Global quant research for A-share/HK/US stocks, funds, ETFs, futures, gold and bonds.** Probabilistic forecasts with empirical distributions, quantiles and direction probabilities calibrated on historical hits; portfolio-level research with concentration and risk aggregation; multi-source data with automatic failover and clearly-labeled availability; traceable evidence chains; Word/PPT/PDF export. Pure Python stdlib core — zero dependencies, no API key. For research reference only, not investment advice.
+![Global Stock Researcher capability map (English): multi-source data layer, all-asset quant, case-based forecasts, research loop, evidence chain & export](assets/overview-en.png)
 
-<p align="right"><sub><a href="#top">↑ 中文 / Back to top</a></sub></p>
+> The image above matches this English description one-to-one: **12 global markets**, **27 MCP tools**, **12 knowledge-base adapters**, **0 third-party dependencies**, 1d/5d/1M/3M/6M probabilistic forecasts, batch research / report diff / portfolio HHI.
+
+<a id="capability-map-en"></a>
+### What it is
+
+**Global Stock Researcher** is a pure-Python, zero-dependency investment research toolkit for 12 global markets (A-shares, Hong Kong and US stocks, funds, ETFs, indices, futures, gold and bonds). It combines multi-source market data with automatic failover, all-asset quantitative analysis, probabilistic case-based forecasts, batch and portfolio research, auditable evidence chains and Word/PPT/PDF export — exposed through a CLI, a Python API and a 27-tool MCP server. Every free data source needs no API key.
+
+### Core capabilities
+
+- **Multi-source data layer.** Routes each market/category to a primary source with automatic failover (Tencent, Eastmoney, Sina, Xueqiu, Tonghuashun, futures exchanges; optional akshare/yfinance). Every result carries its source, fetch time and freshness level; unavailable feeds are explicitly marked `unavailable` instead of passing a zero price or an empty table.
+- **All-asset quantitative analysis.** Stocks, ETFs, off-exchange funds, indices, futures (term structure, basis, open interest, premium/discount), gold, bonds and convertible bonds — multi-factor scoring, valuation percentiles, technicals, money flow, sector RPS ranking, market-regime detection, top-down macro-to-sector views, and periodic-report interpretation.
+- **Probabilistic case-based forecasts.** Multi-factor historical case matching for 1d/5d/1M/3M/6M horizons returns empirical distributions, quantiles, direction probabilities and intervals. Out-of-sample validation uses purge/embargo splits and reports Brier skill, MAE, interval coverage and fold stability; the engine abstains when samples are insufficient or unstable.
+- **Research loop.** Multi-symbol batch research with comparison tables and data-quality gates; report-to-report diff that flags material changes (score shift ≥10, direction flip, quality-state change, probability shift ≥10 pp); portfolio-level research with weight-aware aggregation, HHI concentration, top-weight concentration and mechanical risk flags.
+- **Evidence chain.** Every conclusion is bound to its source, time and data quality; conflicting signals are kept in a conflict ledger rather than smoothed over.
+- **Tracking and behavior.** Position amounts are stored by share count; forecasts settle against real candlestick dates; alerts are deduplicated by stable ID; local behavior events and rebalancing frequency feed analytics.
+- **Report export.** Markdown, JSON, plain text, Word, PowerPoint and PDF via a pure-stdlib renderer with optional python-docx / python-pptx / reportlab engines.
+- **MCP server and knowledge base.** 27 MCP tools for quotes, AI analysis, master-investor council, forecasts, research briefs, batch/portfolio research, report diff and export; 12 knowledge-base adapters (local, Obsidian, IMA, Dify, RAGFlow, FastGPT, MaxKB, Yuque, Feishu, Notion, SiYuan, Logseq) with two-way sync.
+
+### Quick start
+
+```bash
+git clone https://github.com/xiaciyiding24/stock-researcher.git
+cd stock-researcher
+
+# 1) Offline self-check (no network)
+python scripts/research_hub_cli.py doctor --offline
+
+# 2) Research a stock: quotes + news + money flow + fundamentals + forecasts + evidence chain
+python scripts/research_hub_cli.py analyze --symbol 600519 --format markdown
+
+# 3) Batch research, report diff and portfolio research
+python scripts/research_hub_cli.py batch --symbols "600519,hk:00700,AAPL" --format markdown
+python scripts/research_hub_cli.py diff --old old.json --new new.json
+python scripts/research_hub_cli.py portfolio --symbols "600519:0.5,hk:00700:0.3,AAPL:0.2" --format markdown
+
+# 4) Offline case-based forecast with a local case library
+python scripts/research_hub_cli.py cases --library data/cases.json --path data/prices.csv --symbol 600519 --format json
+
+# 5) Compatible prediction CLI
+python scripts/stock_predict.py 600519 --simple
+```
+
+### Requirements
+
+Python 3.9+. The core is pure standard library with **zero mandatory dependencies**; `requirements.txt` lists optional extras as comments (`mcp`, `python-docx`, `python-pptx`, `reportlab`, `akshare`, `yfinance`, `numpy`). All default data sources are free and keyless. Domestic endpoints may fail behind a proxy — set `STOCK_RESEARCHER_DIRECT_CONNECT=1` only when you explicitly need a no-proxy opener.
+
+### MCP server (27 tools)
+
+Point your MCP client at `python mcp_server.py` from the repository root (requires the optional `mcp>=1.0.0,<2` package). Tools cover quotes and macro data, AI deep analysis with 11 templates, master-investor council, quick and multi-horizon predictions, `research_brief`, `analyze_local_dataset`, `research_batch`, `research_portfolio`, `diff_research_reports`, `export_report`, `list_export_formats` and `get_skill_status`.
+
+### Safety boundaries and limitations
+
+- **Data is not faked.** Missing or failed feeds are reported as unavailable; the toolkit never substitutes zero prices or empty tables.
+- **Forecasts are not promises.** Probabilities come from empirical distributions of historically similar conditions, calibrated out-of-sample where possible; thin or unstable samples lead to abstention. Scores are not profit guarantees.
+- **No investment advice.** Outputs are for research and learning only. Markets carry risk; decisions are your own.
+- **Proxy warning.** Tencent/Eastmoney endpoints expect mainland China IPs; an enabled VPN/proxy can cause failures.
+- **Freshness matters.** Public endpoints are delayed and return closing prices outside trading hours; every record carries `freshness` and `as_of`.
+
+### Tests and packaging
+
+- Run `python -m pytest tests -q` — on Windows / Python 3.13 this release reports **1,219 passed, 13 skipped** out of 1,232 collected tests.
+- `python clean.py --dry-run` checks delivery compliance: 150 source files (under the 200-file limit); the skill package is 104 files / about 2.7 MB after excluding tests and build scripts.
+- `python clean.py --zip` builds the release ZIP; `python clean.py --upload-text` expands a plain-text upload tree when ZIP containers are not accepted.
+
+### License
+
+MIT License © 2026 xiaciyiding24. See [LICENSE](LICENSE).
 
 ---
 
-
-
 ## 使用边界 / Usage boundaries
 
-- **中文**：请先阅读 `SKILL.md` 与仓库内的 `references/`；核验输入、来源、假设与输出，再用于实际决策。涉及外部发送、提交、付款、投资或隐私数据时，最终操作由用户确认。
+- **中文**：请先阅读 `SKILL.md` 与仓库内的参考文档；核验输入、来源、假设与输出，再用于实际决策。涉及外部发送、提交、付款、投资或隐私数据时，最终操作由用户确认。
 - **English**: Read `SKILL.md` and the repository references first. Verify inputs, sources, assumptions and outputs before acting. For external messages, submissions, payments, investments or private data, the user should make the final decision.
 
 ## License / 许可

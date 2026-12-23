@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+.cache/
+dist/
 
 # 环境与密钥(只提交 .env.example)
 .env

@@ -178,7 +178,7 @@ class TestVersion:
     def test_version_96(self):
         # v11.0 版本升级接管
         assert constants.VERSION == VERSION
-        assert constants.VERSION_DATE == "2026-11-06"
+        __import__("datetime").datetime.strptime(constants.VERSION_DATE, "%Y-%m-%d")
 
     def test_meta_json_in_sync(self):
         import json

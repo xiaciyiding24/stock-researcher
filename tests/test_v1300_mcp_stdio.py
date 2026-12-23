@@ -179,7 +179,7 @@ class TestMCPStdioLive(unittest.TestCase):
         names = sorted(t["name"] for t in (msg.get("result") or {}).get("tools", []))
         self.assertEqual(len(names), 27, "工具数应为 27，实际 %d：%s" % (len(names), names))
         for want in ("export_report", "list_export_formats", "research_batch",
-                     "diff_research_reports", "get_skill_status"):
+                     "diff_research_reports", "research_portfolio", "get_skill_status"):
             self.assertIn(want, names)
 
     def test_03_status_responds_without_loader_deadlock(self):

@@ -1,21 +1,17 @@
 ---
 name: stock-researcher
 description: >
-  Comprehensive global investment research toolkit covering 12 global markets
-  (A-shares, HK, US, funds, ETFs, futures, gold, bonds). Features quantitative
-  analysis, six legendary-investor council consensus, multi-horizon scenario
-  forecasts, sector RPS ranking, market regime detection, five-dimension analysis,
-  historical pattern matching, earnings report interpretation, AI deep analysis
-  (DeepSeek/OpenAI/Ollama with 11 templates: stock/fund/regime/council/macro/
-  risk/sector/futures/money-flow/index-forecast/portfolio), multi-source data fetching (akshare/Eastmoney API/yfinance/
-  Finnhub with auto-fallback), MCP Server with 27 tools, unified ResearchHub, evidence ledger,
-  probabilistic forecasts, batch research, report diffing, portfolio research, and two-way sync
-  with 12 knowledge-base platforms. Pure-stdlib core with zero dependencies.
-  Activate for requests mentioning stock analysis, fund analysis, market forecast,
-  index analysis, sector rotation, quantitative analysis, technical indicators,
-  value investing, Monte Carlo, VaR, master investor consensus, AI deep analysis,
-  knowledge base sync, evidence-chain research, local dataset analysis, batch
-  comparison, report diff, MCP tools.
+  Global investment research toolkit covering 12 global markets (A-shares, Hong Kong, US stocks, funds,
+  ETFs, indices, futures, gold and bonds). Quantitative analysis, probabilistic case-based forecasts
+  (1d/5d/1M/3M/6M empirical distributions with out-of-sample Brier calibration and abstention),
+  multi-source data with automatic failover and source/freshness labels, auditable evidence chains,
+  batch research with comparison tables, report-to-report diffing, portfolio research with HHI
+  concentration and risk flags, sector RPS ranking, market-regime detection, five-dimension analysis,
+  six legendary-investor council consensus, earnings-report interpretation, AI deep analysis with
+  11 templates, Word/PPT/PDF export, an MCP server with 27 tools, and two-way sync with 12
+  knowledge-base platforms. Pure-stdlib core with zero dependencies. Activate for stock, fund, ETF,
+  index, futures, gold or bond analysis; market or sector forecasts; portfolio research; batch
+  comparison; report diff; evidence-chain research; local dataset analysis; MCP tools.
 displayName:
   en: "Global Stock Researcher"
   zh: "全球智能投研"
@@ -93,22 +89,20 @@ maxTurns: 100
 > 或 python scripts/research_hub_cli.py file --path <文件> --symbol <代码> --format json。
 > 输出必须含数据截止时间、数据质量、方向/评分、概率/区间、关键证据、反方证据、风险与免责声明。
 
-用户要求投资分析时，按此顺序执行：
+用户要求投资分析时，按此顺序执行（命令均为真实可用的 CLI 参数）：
 
-1. **取数**：`python scripts/stock_predict.py --code 600519 --market a`
-   ——获取股票/基金/指数数据，确认数据新鲜度
-2. **基本面分析**：`python scripts/stock_predict.py --code 600519 --fundamental`
-   ——PE/PB/ROE/毛利率等基本面指标
-3. **技术分析**：`python scripts/stock_predict.py --code 600519 --technical`
-   ——MACD/KDJ/RSI/布林带等技术指标
-4. **大师圆桌**（用户要求时）：`python scripts/stock_predict.py --code 600519 --council`
+1. **统一研究（首选）**：`python scripts/research_hub_cli.py analyze --symbol 600519 --format markdown`
+   ——行情/历史 + 新闻/公告 + 资金 + 基本面 + 概率预测 + 证据链，一次到位
+2. **快速查看**：`python scripts/stock_predict.py 600519 --simple`
+   ——技术面 + 基本面 + 七维评分 + 多周期预测（加 `--quick` 跳过耗时计算）
+3. **大师圆桌**（用户要求时）：`python scripts/stock_predict.py --masters 600519`
    ——六位大师独立判断 → 共识结论
-5. **预测**：`python scripts/stock_predict.py --code 600519 --forecast 1m`
-   ——多周期情景概率加权预测
-6. **知识库同步**（用户要求时）：`python scripts/stock_predict.py --code 600519 --kb-save`
-   ——分析结果写入知识库
-7. **语音交互**（用户要求时）：`python run_voice.py --text "分析茅台"`
-   ——语音指令解析与执行
+4. **板块/体制/情景/全景**（按需）：`python scripts/stock_predict.py --sector-ranking cn`、
+   `--index-regime sh000001`、`--scenario`、`--topdown cn`
+5. **知识库同步**（用户要求时）：`python scripts/stock_predict.py --kb-save 600519`
+   ——分析结果写入知识库（可加 `--kb-target` 指定适配器）
+6. **语音交互**（用户要求时）：`python run_voice.py --text "分析茅台"`
+   ——语音指令解析与执行（需 STOCK_RESEARCHER_ENABLE_VOICE=1，模块不在上架包内）
 
 ---
 
@@ -127,9 +121,9 @@ maxTurns: 100
 | 文档 | 用途 |
 |------|------|
 | `stock_researcher/quantitative_engine.py` | 量化分析引擎 |
-| `stock_researcher/agents_master_council.py` | 六位大师圆桌共识 |
-| `stock_researcher/index_analysis_market_regime.py` | 市场体制识别 |
-| `stock_researcher/sector_analysis_rotation.py` | 板块轮动分析 |
+| `stock_researcher/agents.py` | 大师策略 + 六位大师圆桌共识 |
+| `stock_researcher/index_analysis.py` | 市场体制识别 / 指数分析 |
+| `stock_researcher/sector_analysis.py` | 板块轮动 / RPS 分析 |
 | `stock_researcher/knowledge_sync.py` | 知识库同步 |
 | `stock_researcher/voice_interface.py` | 语音交互 |
 | `config/settings.json` | 配置参数 |

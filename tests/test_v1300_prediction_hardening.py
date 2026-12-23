@@ -378,5 +378,22 @@ class TestEvidenceChainHonesty(unittest.TestCase):
         self.assertTrue(all(isinstance(w, str) for w in forecast.warnings))
 
 
+class TestOosFeatureCache(unittest.TestCase):
+    def test_each_history_feature_is_computed_once_per_validation(self):
+        from stock_researcher.research_analysis import EmpiricalForecastEngine
+        engine = EmpiricalForecastEngine()
+        calls = []
+        real = engine._features
+
+        def counted(prices, t):
+            calls.append(t)
+            return real(prices, t)
+
+        engine._features = counted
+        engine._oos_validation(_trend_prices(200), 5, 0.2)
+        self.assertTrue(calls)
+        self.assertEqual(len(calls), len(set(calls)))
+
+
 if __name__ == "__main__":
     unittest.main()

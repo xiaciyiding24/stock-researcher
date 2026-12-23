@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_researcher.research_batch import (
     MAX_BATCH_SYMBOLS, BatchResearcher, BatchResult, BatchRow,
+    _clamp_workers, _row_from_report, _run_indexed,
     compare_report_files, diff_reports, load_report, meets_quality,
     parse_symbols, quality_rank, research_many,
 )
@@ -365,6 +367,33 @@ class TestCLIResearchLoop(unittest.TestCase):
                                  "--fail-on-material", "--format", "json"])
             self.assertEqual(code, 0)
             self.assertFalse(json.loads(buf.getvalue())["material"])
+
+
+class TestBatchRefactorEquivalence(unittest.TestCase):
+    def test_worker_clamp_preserves_fallback_and_bounds(self):
+        self.assertEqual(_clamp_workers("bad"), 3)
+        self.assertEqual(_clamp_workers(None), 3)
+        self.assertEqual(_clamp_workers(0), 1)
+        self.assertEqual(_clamp_workers(99), 8)
+
+    def test_indexed_runner_preserves_input_order(self):
+        def work(value):
+            if value == "A":
+                time.sleep(0.02)
+            return value.lower()
+
+        self.assertEqual(_run_indexed(["A", "B", "C"], 3, work), ["a", "b", "c"])
+        self.assertEqual(_run_indexed(["A", "B"], 1, work), ["a", "b"])
+        self.assertEqual(_run_indexed([], 3, work), [])
+
+    def test_duplicate_horizon_keeps_last_value(self):
+        row = _row_from_report("AAA", {
+            "symbol": "AAA", "forecasts": [
+                {"horizon": "1M", "probability_up": 0.1},
+                {"horizon": "1M", "probability_up": 0.9},
+            ],
+        })
+        self.assertEqual(row.probability_up_1m, 0.9)
 
 
 if __name__ == "__main__":

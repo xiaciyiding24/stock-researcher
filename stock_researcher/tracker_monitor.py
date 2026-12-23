@@ -24,8 +24,10 @@ class StockMonitor:
     - 生成监控报告
     """
 
-    def __init__(self, data_dir: str = None):
-        self.market = MarketData()
+    def __init__(self, data_dir: str = None, market=None,
+                 request_interval: float = 0.3):
+        self.market = market or MarketData()
+        self.request_interval = request_interval
         self.portfolio = PortfolioTracker(data_dir)
         self.alerts = AlertSystem(data_dir)
 
@@ -104,6 +106,12 @@ class StockMonitor:
                 if breakout_alert:
                     results["alerts"].append(breakout_alert)
 
+            # 每次生产监控都保存行情与技术快照，供组合分析消费。
+            self.portfolio.save_snapshot(code, {
+                "price": current_price, "change_pct": change_pct,
+                "technical": tech_data,
+            })
+
             # 记录股票状态
             results["stocks"].append({
                 "code": code,
@@ -112,7 +120,8 @@ class StockMonitor:
                 "change_pct": change_pct
             })
 
-            time.sleep(0.3)
+            if self.request_interval > 0:
+                time.sleep(self.request_interval)
 
         return results
 

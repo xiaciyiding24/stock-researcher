@@ -1,44 +1,28 @@
 ---
 name: stock-researcher
-version: 15.0.0
-research_capability_version: 15.0.0
+version: 17.0.0
+research_capability_version: 17.0.0
 display_name: 全球智能投研
 display_name_en: Global Stock Researcher
 license: MIT
-author: "Skill of Me"
+author: skill-of-me
 description_zh: >-
-  全球智能投研工具 v15.0：A股/港股/美股/基金/ETF/期货/黄金/债券全资产量化分析与概率预测，组合级研究（多持仓加权聚合/集中度/风险）。
-  数据层多源自动降级（腾讯/东方财富/新浪/雪球/同花顺/期货所/akshare/yfinance），来源与时效随数据一起标注，
-  数据源不可用时明说不可用而不是拿 0 价冒充；预测给经验分布与分位数、方向概率与区间，并可按历史命中样本做概率校准；
-  支持多标的批量研究与两份简报差异对比；报告可导出 Word/PPT/PDF（纯标准库渲染，可选 python-docx/python-pptx/reportlab 增强）； 研究简报附可追溯证据链。纯 Python 标准库核心零依赖，全部数据源免费无 Key。预测评分≠盈利保证，不构成投资建议。
+  全球智能投研工具 v17.0：覆盖 A 股、港股、美股、基金、ETF、期货、黄金、债券等 12 个全球市场，提供全资产量化分析、历史案例概率预测、组合级研究与可导出报告。数据层多源自动降级（腾讯/东方财富/新浪/雪球/同花顺/期货所 + akshare/yfinance 可选），每条结果标注来源与时效，数据源不可用时明说不可用而不拿 0 价冒充；预测给经验分布、分位数、方向概率与区间，并按历史命中样本做概率校准，样本不足或不稳定自动弃权；支持多标的批量研究、两份简报差异对比与组合级研究（加权聚合 / 集中度 / 风险标记）；报告可导出 Word/PPT/PDF（纯标准库渲染，可选第三方引擎增强），研究简报附可追溯证据链。纯 Python 标准库核心零依赖，全部数据源免费无 Key。预测评分≠盈利保证，不构成投资建议。
 description_en: >-
-  Global investment research toolkit v15.0: quantitative analysis and probabilistic forecasting for
-  A-shares, HK/US stocks, funds, ETFs, futures, gold and bonds, plus portfolio-level research
-  (weight-aware aggregation, concentration, risk flags). Multi-source data with automatic
-  degradation (Tencent/Eastmoney/Sina/Xueqiu/Tonghuashun/futures exchanges/akshare/yfinance) where every
-  result carries its source and freshness, and unavailable feeds say so instead of passing a zero price.
-  Forecasts are empirical distributions with quantiles, directional probability and intervals, optionally
-  calibrated against historical hit samples. Supports multi-symbol batch research and report-to-report
-  diffing. Reports export to Word/PPT/PDF with a pure-stdlib renderer (python-docx/python-pptx/reportlab
-  optional). Research briefs ship an auditable evidence chain. Pure-stdlib core, all data sources free
-  and keyless. Scores are not profit guarantees.
+  Global Stock Researcher v17.0: quantitative analysis and probabilistic case-based forecasting for A-shares, Hong Kong and US stocks, funds, ETFs, indices, futures, gold and bonds across 12 global markets, plus portfolio-level research (weight-aware aggregation, HHI concentration, risk flags). Multi-source data with automatic failover (Tencent/Eastmoney/Sina/Xueqiu/Tonghuashun/futures exchanges, with optional akshare/yfinance); every result carries its source and freshness, and unavailable feeds say unavailable instead of passing a zero price. Forecasts provide empirical distributions, quantiles, direction probability and intervals for 1d/5d/1M/3M/6M, calibrated out-of-sample against historical hits and abstaining when samples are thin or unstable. Supports multi-symbol batch research, report-to-report diffing and portfolio research. Reports export to Word/PPT/PDF with a pure-stdlib renderer (optional python-docx/python-pptx/reportlab); research briefs ship an auditable evidence chain. Pure-stdlib core with zero dependencies; all data sources are free and keyless. Scores are not profit guarantees and nothing here is investment advice.
 description: >-
-  全球智能投研工具（stock-researcher）v15.0：多源数据 + 概率预测 + 批量研究 + 组合级研究 + 可导出报告。
+  全球智能投研工具（stock-researcher）v17.0：多源数据 + 历史案例预测 + 跟踪分析 + 批量研究 + 组合级研究 + 可导出报告。
 
   核心能力：
   - 多源数据路由：按市场/类别选源，逐级降级；每个结果标注来源与时效等级；源不可用时明确标 unavailable
   - 全资产量化：股票/ETF/场外基金/指数/期货（期限结构、基差、持仓、折溢价）多因子分析
-  - 概率预测：1d/5d/1M/3M/6M 经验分布 + 分位数 + 方向概率 + 区间，kNN 邻域收缩融合全局分布；
-    样本不足自动弃权，可按历史命中样本（同桶）做概率校准
+  - 案例预测：1d/5d/1M/3M/6M 多因子历史案例匹配 + 分位数/方向概率/区间，purge/embargo 样本外验证；输出 Brier 技能、幅度误差、覆盖率、分折稳定性与复核条件，样本不足或不稳定自动弃权
   - 研究闭环：批量研究对比表（含数据质量门槛）+ 两份简报差异 + 组合级研究（加权聚合/集中度/风险标记）
   - 证据链简报：每条结论绑定来源、时间与数据质量，冲突信号保留而不抹平
   - 报告导出：Word/PPT/PDF/Markdown/JSON/纯文本，纯标准库渲染 + 可选第三方引擎
   - MCP Server 27 工具，Claude Code 可直接调用；知识库 12 适配器双向同步
 
-  三条铁律：
-  - 数据不装：拿不到就报不可用，不拿 0 价、不拿空表冒充
-  - 预测不装：概率来自历史相似条件的经验分布，样本不足就说不足，不硬给方向
-  - 评分≠盈利保证：任何结论都带免责声明
+  三条铁律：数据不装（拿不到就报不可用）；预测不装（样本不足不硬给方向）；评分≠盈利保证（任何结论都带免责声明）。
 auto_trigger:
   keywords: [股票, 基金, ETF, 行情, 分析, 预测, 涨跌, 指数, 板块, 商品, 黄金, 债券, 可转债, 货币基金, 全球市场, 量化, 技术指标, 组合优化, 夏普, 回测, 价值投资, 蒙特卡洛, VaR, 相对强度, RPS, 市场体制, 牛熊, 波动率, 指数估值, PE分位, 情景分析, 概率校准, 证据链, 研究简报, 数据摄入, CSV分析, Excel分析, 新闻去重, 事件抽取, 期货, 基差, 主力合约, 升贴水, 展期收益, 资金流, 主力资金, 北向资金, ETF申赎, 龙虎榜, 持仓量, 组合诊断, 再平衡, 业绩归因, 多周期预测, 研报生成, 导出报告, Word报告, PPT报告, PDF报告, 批量研究, 多标的对比, 报告差异, 跟踪变化, 知识库, MCP工具, 多源数据, 自动降级, 大佬圆桌, 索罗斯, 费雪, 达利欧, AI解读, DeepSeek, 组合研究, 持仓分析, 集中度, HHI, 组合简报]
   patterns:
@@ -55,10 +39,23 @@ auto_trigger:
     - "(组合|仓位|资产配置|再平衡).*(优化|诊断|建议)"
     - "(研究简报|证据链|数据摄入|CSV|Excel|新闻去重).*(分析|生成|研究)"
     - "(导出|生成|写).*(Word|word|PPT|ppt|PDF|pdf|报告)"
-allowed-tools: Bash, Read, Write, Edit, Glob, Grep, WebFetch, WebSearch
 ---
 
-# 股票研究员 v15.0 — 真实数据 + 概率预测 + 研究闭环 + 组合级研究 + 可导出报告
+# 股票研究员 v17.0 — 瘦身重构 + 案例预测 + 数据完整性 + 跟踪分析 + 研究闭环
+
+> 🆕 v17 瘦身重构（能力与 API 不变）：把平铺的 `<族>_<名>.py` 原子模块按职责合并回单文件（agents/value_investing/index_analysis/sector_analysis/sentiment/advisor/analysis/fusion/core 共 9 族，55 模块→9 文件）；旧扁平模块名经 `__init__` 旧名代理仍可导入、`mock.patch` 打桩不变；顶层懒加载改表驱动；删除死代码 import_engine/recommendation；源目录文件数 200→152（低于平台上限 200）。tracker/evolution/policy 三族保留原文件。
+> 🆕 v16 在 v15 之上升级预测与协同：多因子历史案例匹配、purge/embargo 样本外验证、分折稳定性与条件化复核计划；观测时间/来源置信度进入质量门禁；持仓与预测按真实日期闭环结算；新增用户行为与组合风险洞察。
+
+## 🆕 v16 案例预测与协同（新增）
+
+```bash
+python scripts/research_hub_cli.py analyze --symbol 600519 --regime bull --track --client-id client-1
+python scripts/research_hub_cli.py analyze --symbol 600519 --validate-history --format both --out data/reports/600519
+python scripts/research_hub_cli.py cases --library data/cases.json --path data/prices.csv --symbol 600519 --format json
+```
+
+- 预测输出：概率分布、90% 区间、相似案例、Brier 技能、方向准确率、幅度 MAE、区间覆盖率、分折稳定性与确认/失效条件；数据输出观测/抓取时间、时效、来源候选、冲突与置信度。
+- 跟踪与行为：基准价、到期日/交易日锚点、命中/幅度误差/校准分桶、持仓快照与稳定警报；查询/报告/警报处理/调仓事件派生指标不覆盖静态问卷。Python API：`CaseLibrary`、`CaseBasedForecastEngine`、`ResearchHub(tracker=..., behavior_analytics=...)`。
 
 > 🆕 v15 在 v14 之上补齐组合层：多持仓按权重聚合出组合级简报（加权评分/加权方向分布/HHI 集中度/Top 权重/机械风险标记/质量门槛），复用单标的简报不新增数据源，可继续导出 Word/PPT/PDF。同时修掉三个实测发现的数据诚实性漏洞：基本面取数失败时不再拿 0 冒充（push2 快照兜底 + 缺项中性计分）、东财资金流单位错标万元（实为元，10⁴ 倍口径错误）已纠正、证据文本浮点脏值已清理。
 
@@ -86,19 +83,6 @@ python scripts/research_hub_cli.py diff --old reports/old.json --new reports/new
 - 报告差异：评分/方向/置信度/质量/周期概率/因子/风险对比；`--fail-on-material` 在实质性变化（评分≥10 分、方向翻转、质量状态变化、概率≥10 个百分点）时退出码 4。
 
 ## 🧠 v12 研究智能中枢（新增）
-
-### 它解决什么
-
-| 旧流程 | v12 统一流程 |
-|---|---|
-| 行情、新闻、资金、财务各查各的 | 一个 `ResearchHub.analyze()` 并行获取并归一化 |
-| 分析结论无法回溯 | 每条因子绑定 `evidence_id`，报告附来源/时间/质量 |
-| 只给一个方向分 | 1d/5d/1M/3M/6M 概率、分位数、90% 区间、情景 |
-| 预测像确定结论 | 输出样本量、Brier 技能分；样本不足/校准失败自动弃权 |
-| 只能查实时接口 | 同时支持 CSV/TSV/JSON/JSONL/XLSX/PDF/TXT/MD 与受限 URL |
-| 期货快照只有元数据 | 优先真实报价；无法取得时标记 `unavailable`，绝不伪造 |
-| 新闻简单关键词计数 | 去重、来源可信度、事件类型、时间衰减、冲突保留 |
-| 场外基金冒充实时 | 官方净值与盘中估值分栏，明确估值不等于净值 |
 
 ### 一键命令
 
@@ -358,11 +342,10 @@ stock_researcher/
 ├── mcp_external_bridge.py      # 外部 MCP 桥 —— 只在源码树，上架包不含
 ├── data_*.py                   # 数据源（akshare/东方财富/新浪/雪球/同花顺/期货所）
 ├── quantitative_*.py           # 量化（指标/因子/组合优化/MC/回测/债券/货基/可转债）
-├── fusion_*.py                 # 十维信号融合多周期预测
-├── core_*.py                   # 分析器/预测引擎/技术/估值
-├── value_investing_*.py        # DCF/护城河/财务健康/管理层/行业
-├── funds.py / index_analysis_*.py / sector_analysis_*.py / agents_*/ ...
-├── constants.py                # v14.0 VERSION="14.0.0"
+├── agents.py / core.py / fusion.py / analysis.py / advisor.py   # v17 合并族（大师/原语/融合预测/推演/画像）
+├── value_investing.py / index_analysis.py / sector_analysis.py / sentiment.py  # v17 合并族
+├── funds.py / tracker_*.py / evolution_*.py / policy_*.py / screening.py ...
+├── constants.py                # v17.0 VERSION="17.0.0"
 ```
 
 ## ❓ 常见问题

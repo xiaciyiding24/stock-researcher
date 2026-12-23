@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-SCHEMA_VERSION = "12.0"
+SCHEMA_VERSION = "16.0"
 DISCLAIMER = (
     "本报告仅用于研究与教育，不构成个性化投资建议、交易指令或收益保证。"
     "概率、区间与情景均为条件估计，会随数据更新而变化；历史表现不代表未来。"
@@ -232,6 +232,11 @@ class DataQualityReport:
     missing: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     field_quality: Dict[str, str] = field(default_factory=dict)
+    source_confidence: float = 0.0
+    validated_fields: List[str] = field(default_factory=list)
+    stale_fields: List[str] = field(default_factory=list)
+    conflicts: List[str] = field(default_factory=list)
+    provenance: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -256,6 +261,12 @@ class MarketQuote:
     quality: str = "unavailable"
     warnings: List[str] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
+    fetched_at: str = ""
+    source_confidence: float = 0.0
+    validated: bool = False
+    source_count: int = 0
+    source_observations: List[Dict[str, Any]] = field(default_factory=list)
+    conflicts: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         for attr in ("price", "prev_close", "open", "high", "low",
@@ -265,10 +276,24 @@ class MarketQuote:
             self.change_pct = pct(self.price - self.prev_close, self.prev_close)
         if self.price and self.price > 0 and self.quality == "unavailable":
             self.quality = "actual"
+        self.source_confidence = clamp(safe_float(self.source_confidence, 0.0) or 0.0, 0.0, 1.0)
+        self.source_count = max(0, int(self.source_count or 0))
+        self.validated = bool(self.validated)
+        if self.price and self.source_confidence <= 0:
+            self.source_confidence = 0.95 if self.validated else 0.8
+        if self.price and self.source_count <= 0:
+            self.source_count = 1
+        if not self.fetched_at:
+            self.fetched_at = now_iso()
 
     @property
     def valid(self) -> bool:
         return bool(self.price and self.price > 0)
+
+    @property
+    def reliable(self) -> bool:
+        """正价格且未触发质量/时效红旗；用于研究门禁，不改变旧 valid 语义。"""
+        return self.valid and self.quality not in ("suspect", "unavailable", "insufficient") and self.freshness != "stale"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -290,6 +315,11 @@ class PriceSeries:
     quality: str = "actual"
     as_of: str = ""
     warnings: List[str] = field(default_factory=list)
+    source_confidence: float = 0.0
+    validated: bool = False
+    source_count: int = 0
+    source_observations: List[Dict[str, Any]] = field(default_factory=list)
+    conflicts: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.closes = finite(self.closes)
@@ -490,6 +520,13 @@ class ForecastDistribution:
     quality: str = "estimated"
     abstain: bool = False
     warnings: List[str] = field(default_factory=list)
+    analogs: List[Dict[str, Any]] = field(default_factory=list)
+    validation: Dict[str, Any] = field(default_factory=dict)
+    regime: str = "unknown"
+    feature_snapshot: Dict[str, float] = field(default_factory=dict)
+    playbook: Dict[str, Any] = field(default_factory=dict)
+    stability_score: Optional[float] = None
+    target_date: str = ""
 
     def __post_init__(self) -> None:
         up = safe_float(self.probability_up, None)
@@ -571,6 +608,9 @@ class ResearchReport:
     counterpoints: List[str] = field(default_factory=list)
     methodology: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    prediction_playbook: List[Dict[str, Any]] = field(default_factory=list)
+    tracking: Dict[str, Any] = field(default_factory=dict)
+    behavior_insights: Dict[str, Any] = field(default_factory=dict)
     disclaimer: str = DISCLAIMER
 
     def to_dict(self) -> Dict[str, Any]:
@@ -599,6 +639,9 @@ class ResearchReport:
             "counterpoints": self.counterpoints,
             "methodology": self.methodology,
             "warnings": self.warnings,
+            "prediction_playbook": self.prediction_playbook,
+            "tracking": self.tracking,
+            "behavior_insights": self.behavior_insights,
             "disclaimer": self.disclaimer,
         }
 
@@ -648,6 +691,45 @@ def report_to_markdown(report: ResearchReport) -> str:
         lines.append("")
         lines.append("> 概率来自历史条件样本的非参数估计；样本不足或校准不佳时会标记弃权，不强行给方向。")
         lines.append("")
+        validated = [f for f in report.forecasts if (f.validation or {}).get("evaluated", 0)]
+        if validated:
+            lines.append("### 样本外验证")
+            lines.append("| 周期 | 样本数 | Brier技能 | 方向准确率 | 幅度MAE | 区间覆盖率 | 稳定性 |")
+            lines.append("|---|---:|---:|---:|---:|---:|---:|")
+            for f in validated:
+                v = f.validation
+                skill = f"{f.skill_score:+.3f}" if f.skill_score is not None else "—"
+                lines.append(
+                    f"| {f.horizon} | {v.get('evaluated', 0)} | {skill} | "
+                    f"{v.get('direction_accuracy', 0):.0%} | {v.get('magnitude_mae_pct', 0):.2f}% | "
+                    f"{v.get('interval_coverage', 0):.0%} | {f.stability_score or 0:.2f} |"
+                )
+            lines.append("")
+            lines.append("> 验证使用扩展时间窗并剔除重叠目标窗口；历史技能不代表未来，稳定性低于阈值会弃权。")
+            lines.append("")
+        chosen = next((f for f in report.forecasts if f.horizon == "1M" and f.analogs), None)
+        if chosen:
+            lines.append("### 1M 相似案例")
+            lines.append("| 标的 | 案例起点 | 案例终点 | 同周期收益 | 距离 | 权重 |")
+            lines.append("|---|---|---|---:|---:|---:|")
+            for a in chosen.analogs[:5]:
+                lines.append(
+                    f"| {a.get('symbol', '—')} | {a.get('origin_date') or '—'} | "
+                    f"{a.get('target_date') or '—'} | {a.get('return_pct', 0):+.2f}% | "
+                    f"{a.get('distance', 0):.3f} | {a.get('weight', 0):.1%} |"
+                )
+            lines.append("")
+        if report.prediction_playbook:
+            lines.append("### 条件化复核计划")
+            for plan in report.prediction_playbook:
+                if plan.get("status") == "observe_only":
+                    lines.append(f"- {plan.get('horizon')}：{plan.get('action')}")
+                else:
+                    lines.append(
+                        f"- {plan.get('horizon')}（{plan.get('observation_window', '')}）："
+                        f"确认={plan.get('confirmation', '—')}；失效={plan.get('invalidation', '—')}"
+                    )
+            lines.append("")
     else:
         lines.append("数据不足，未生成概率预测。")
         lines.append("")
@@ -699,6 +781,12 @@ def report_to_markdown(report: ResearchReport) -> str:
         lines.append(f"- 数据来源：{', '.join(dq.sources)}")
     if dq.missing:
         lines.append(f"- 缺失项：{', '.join(dq.missing)}")
+    if dq.validated_fields:
+        lines.append(f"- 已交叉验证：{', '.join(dq.validated_fields)}")
+    if dq.stale_fields:
+        lines.append(f"- 过期字段：{', '.join(dq.stale_fields)}")
+    if dq.conflicts:
+        lines.append(f"- 来源冲突：{', '.join(dq.conflicts)}")
     for warning in dq.warnings + report.warnings:
         lines.append(f"- ⚠️ {warning}")
     lines.append("")
