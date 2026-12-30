@@ -17,7 +17,7 @@ import logging
 import math
 import statistics
 from dataclasses import dataclass, field, asdict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +43,18 @@ class HorizonPrediction:
     method: str = "rule_based"           # rule_based / pattern / monte_carlo / ai
     quality: str = "estimated"           # actual / derived / estimated / unavailable
     raw_probability: Optional[float] = None  # 校准前的概率（未校准时为 None）
+    abstain: bool = False                    # v17.1: 样本不足时弃权（铁律②）
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        if self.abstain:
+            # 铁律②：弃权时不输出占位概率/收益/区间。
+            d["probability"] = None
+            d["expected_return"] = None
+            d["range_low"] = None
+            d["range_high"] = None
+            d["direction"] = "neutral"
+        return d
 
 
 @dataclass
@@ -148,11 +157,6 @@ def _classify_signal(expected_return: float,
     return "neutral", max(0.5, min(PROB_CAP, max(prob_up, 1.0 - prob_up)))
 
 
-def _annualized_to_horizon(annual_vol: float, horizon_days: int) -> float:
-    """年化波动率换算到指定周期的区间宽度。"""
-    if annual_vol <= 0:
-        return 0.0
-    return annual_vol * math.sqrt(horizon_days / 252.0)
 
 
 def _calc_drivers_and_risks(horizon: str, momentum_20d: float = 0,
@@ -252,6 +256,15 @@ def predict_horizon(prices: List[float], horizon: str,
         regime: 当前市场体制（bullish / bearish / neutral）
     """
     days = HORIZON_DAYS.get(horizon, 1)
+    # 铁律②：历史不足 60 点时弃权，不输出占位概率（50%）与伪区间。
+    if len(prices) < 60:
+        return HorizonPrediction(
+            horizon=horizon, direction="neutral", probability=0.0,
+            confidence=round(min(0.30, 0.4 + math.log10(max(1, len(prices))) * 0.1), 3),
+            expected_return=0.0, range_low=0.0, range_high=0.0,
+            method="rule_based", quality="insufficient", abstain=True,
+            risk_factors=[f"历史仅 {len(prices)} 点（<60），样本不足，预测弃权"],
+        )
     m = momentum_20d if momentum_20d is not None else _safe_momentum(prices)
     v = vol_20d if vol_20d is not None else _safe_vol(prices)
     support, resistance = _safe_support_resistance(prices)
@@ -284,8 +297,8 @@ def predict_horizon(prices: List[float], horizon: str,
         probability=round(probability, 3),
         confidence=round(confidence, 3),
         expected_return=round(raw_expected, 2),
-        range_low=round(-period_vol, 2),
-        range_high=round(period_vol, 2),
+        range_low=round(raw_expected - period_vol, 2),
+        range_high=round(raw_expected + period_vol, 2),
         key_support=round(support, 2),
         key_resistance=round(resistance, 2),
         drivers=drivers,
@@ -519,7 +532,7 @@ def self_check() -> Dict[str, Any]:
     sample_prices = [100 + i * 0.5 + (i % 7) * 0.3 for i in range(120)]
     result = predict_multi_horizon("TEST", prices=sample_prices)
     return {
-        "version": "v17.0",
+        "version": "v17.2",
         "MultiHorizonPredictor": "OK",
         "horizon_days": HORIZON_DAYS,
         "horizon_weights": HORIZON_WEIGHTS,

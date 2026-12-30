@@ -15,7 +15,7 @@
                                           stock_price=15.0, maturity_years=5.0)
 """
 
-from typing import Dict, List, Optional
+from typing import Dict
 
 
 class ConvertibleBondAnalyzer:

@@ -34,7 +34,10 @@ sys.dont_write_bytecode = True
 # 与 v16 的 __getattr__ 分支一一对应；同名时以先出现的模块为准（detect_asset_type
 # 归 analysis，与 v16 一致）。
 _LAZY_GROUPS = {
-    "analysis": ("FiveDimAnalyzer quick_five_dim AssetForecaster quick_forecast "
+    "core_analyzer": "StockResearcher",
+    "data_market_classifier": "MarketClassifier detect_market normalize_code",
+    "data_global_market": ("fetch_global_quote fetch_global_kline get_global_risk_appetite "
+                           "analyze_gold_factors get_market_correlation GLOBAL_INDICES GLOBAL_MARKETS"),    "analysis": ("FiveDimAnalyzer quick_five_dim AssetForecaster quick_forecast "
                  "detect_asset_type TopDownReport build_topdown"),
     "data_data_quality": "DataQuality mark_field is_estimated is_unavailable unwrap build_quality_report",
     "quantitative_metrics": "QuantMetrics compute_quant_metrics daily_returns max_drawdown format_quant_metrics",
@@ -83,6 +86,12 @@ _LAZY_GROUPS = {
                        "load_report research_many diff_reports compare_report_files"),
     "research_portfolio": ("PortfolioResearcher PortfolioResult PortfolioRow Holding parse_holdings "
                            "research_portfolio_many holdings_from_file"),
+    "asset_profiles": ("AssetProfile ASSET_PROFILES normalize_asset_type get_asset_profile profile_to_dict "
+                       "confidence_level apply_asset_guardrails apply_guardrails_to_many"),
+    "research_sharing": ("ShareStore ShareError ShareValidationError ShareNotFoundError "
+                         "SharePermissionError ShareConflictError SHARE_SCHEMA_VERSION ROLES "
+                         "VISIBILITIES STATUSES default_share_store default_actor_id "
+                         "normalize_share_payload share_to_markdown"),
 }
 
 # 导出名与真实属性名不一致的少数别名（与 v16 一致）。
@@ -186,13 +195,7 @@ if not any(isinstance(f, _LegacyFinder) for f in sys.meta_path):
     sys.meta_path.append(_LegacyFinder())
 
 
-# v7.0 顶层导出（保持轻量导入之外的少量常用符号）
-from stock_researcher.core_analyzer import StockResearcher
-from stock_researcher.data_market_classifier import MarketClassifier, detect_market, normalize_code
-from stock_researcher.data_global_market import (fetch_global_quote, fetch_global_kline,
-                                                 get_global_risk_appetite, analyze_gold_factors,
-                                                 get_market_correlation, GLOBAL_INDICES,
-                                                 GLOBAL_MARKETS)
+# v7.0 常用符号同样走懒加载：import stock_researcher 不再连带导入 reportlab/core 全家桶
 
 
 def __getattr__(name):
@@ -283,5 +286,12 @@ __all__ = [
     # v15 组合级研究
     "PortfolioResearcher", "PortfolioResult", "PortfolioRow", "Holding",
     "parse_holdings", "research_portfolio_many", "holdings_from_file",
+    # v17.2 资产画像、预测口径与分享管理
+    "AssetProfile", "ASSET_PROFILES", "normalize_asset_type", "get_asset_profile",
+    "profile_to_dict", "confidence_level", "apply_asset_guardrails", "apply_guardrails_to_many",
+    "ShareStore", "ShareError", "ShareValidationError", "ShareNotFoundError",
+    "SharePermissionError", "ShareConflictError", "SHARE_SCHEMA_VERSION", "ROLES",
+    "VISIBILITIES", "STATUSES", "default_share_store", "default_actor_id",
+    "normalize_share_payload", "share_to_markdown",
 ]
-__version__ = "17.0.0"
+__version__ = "17.2.1"

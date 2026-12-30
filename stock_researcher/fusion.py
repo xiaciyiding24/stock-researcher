@@ -513,16 +513,9 @@ class SignalCollector:
 
     @staticmethod
     def _calc_rsi(prices: List[float], period: int = 14) -> float:
-        if len(prices) < period + 1:
-            return 50.0
-        gains, losses = [], []
-        for i in range(1, period + 1):
-            diff = prices[-i] - prices[-i - 1]
-            gains.append(max(diff, 0)); losses.append(max(-diff, 0))
-        avg_gain = sum(gains) / period; avg_loss = sum(losses) / period
-        if avg_loss == 0:
-            return 100.0
-        return 100 - 100 / (1 + avg_gain / avg_loss)
+        """与 core.TechnicalIndicators.calc_rsi 同口径（保留方法名兼容内部调用）"""
+        from stock_researcher.core import TechnicalIndicators
+        return TechnicalIndicators.calc_rsi(prices, period)
 
     @staticmethod
     def _calc_macd(prices: List[float]) -> Tuple[float, float]:
@@ -766,12 +759,12 @@ class SignalCollector:
                 "pe": val.get("pe", 0), "pb": val.get("pb", 0),
                 "roe": fd.safe_float(latest.get("ROEJQ")),
                 "gross_margin": fd.safe_float(latest.get("XSMLL")),
-                "debt_ratio": fd.safe_float(latest.get("ZCFZL"), 50),
+                "debt_ratio": fd.safe_float(latest.get("ZCFZL")),
                 "eps_growth": fd.safe_float(latest.get("EPSJBTZ")),
                 "revenue_growth": fd.safe_float(latest.get("TOTALOPERATEREVETZ")),
                 "volatility": math.sqrt(max(rvar, 0)) * (252 ** 0.5) * 100,
-                "ret_20d": (closes[-1] / closes[-21] - 1) * 100 if len(closes) > 21 else 0,
-                "ret_60d": (closes[-1] / closes[-61] - 1) * 100 if len(closes) > 61 else 0,
+                "ret_20d": (closes[-1] / closes[-21] - 1) * 100 if len(closes) > 21 else None,
+                "ret_60d": (closes[-1] / closes[-61] - 1) * 100 if len(closes) > 61 else None,
             }
             analyzer = FactorAnalyzer()
             reports = analyzer.score_stocks([stock_data])
@@ -987,6 +980,9 @@ class ForecastResult:
     regime: Optional[str] = None          # 预测时所处市场体制
     consensus: Optional[Dict] = None      # 信号共识度
     scenario: Optional[Dict] = None       # 宏观情景（概率加权）
+    # v17.1 增量：数据不足时弃权（铁律②，不输出占位概率），向后兼容
+    abstain: bool = False
+    quality: str = "estimated"
 
 
 @dataclass
@@ -1331,6 +1327,8 @@ class MultiHorizonForecaster:
                 p10, p50, p90 = lo, pred_pct, hi
                 prob_up = 50
 
+            # 铁律②：价格历史不足30点时弃权，不输出占位概率/幅度。
+            data_insufficient = not prices or len(prices) < 30
             # 方向判定（综合融合得分 + MC结果，当两者矛盾时标注"分歧"）
             mc_bullish = prob_up > 55
             signal_bullish = composite > 10
@@ -1348,6 +1346,11 @@ class MultiHorizonForecaster:
                 direction = "震荡"
             else:
                 direction = "分歧"
+            if data_insufficient:
+                direction = "数据不足"
+                pred_pct = p10 = p50 = p90 = 0.0
+                prob_up = 0.0
+                risks.append("价格历史不足30点，预测弃权：不输出有效方向概率与区间")
 
             # MC 置信度：预测幅度越小越可信，并随区间宽度惩罚（长周期区间宽 → 置信降）
             if prices and len(prices) >= 30:
@@ -1384,6 +1387,8 @@ class MultiHorizonForecaster:
                 for d in dims_sorted[:4]
             ]
 
+            if data_insufficient:
+                confidence = round(min(confidence, 0.30), 3)
             fr = ForecastResult(
                 horizon=h, horizon_days=horizon_days, direction=direction,
                 predicted_pct=pred_pct, p10=p10, p50=p50, p90=p90,
@@ -1391,8 +1396,13 @@ class MultiHorizonForecaster:
                 top_drivers=top_drivers, risk_factors=risks[:3],
                 narrative="",
                 regime=regime, consensus=consensus_dict,
+                abstain=data_insufficient,
+                quality="insufficient" if data_insufficient else "estimated",
             )
-            fr.narrative = self._generate_narrative(h, fr, used)
+            if fr.abstain:
+                fr.narrative = f"{h} 价格历史不足，预测弃权；不输出方向概率与区间，仅观察。"
+            else:
+                fr.narrative = self._generate_narrative(h, fr, used)
             # v8.0: 短期 ML 叠加（有 sklearn 时生效，否则 no-op）
             if kline is not None:
                 fr = self._ml_overlay(fr, kline)
@@ -1629,8 +1639,6 @@ def forecast_stock(code: str) -> MultiHorizonForecast:
     return MultiHorizonForecaster().forecast_stock(code)
 
 
-def forecast_sector(sector_name: str, codes: List[str]) -> MultiHorizonForecast:
-    return MultiHorizonForecaster().forecast_sector(sector_name, codes)
 
 
 def format_forecast(fc: MultiHorizonForecast) -> str:

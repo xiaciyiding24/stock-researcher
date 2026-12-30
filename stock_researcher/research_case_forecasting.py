@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from stock_researcher.asset_profiles import apply_asset_guardrails, normalize_asset_type
 from stock_researcher.research_contracts import (
     CN_TZ, ForecastDistribution, PriceSeries, clamp, finite, parse_datetime, safe_float,
 )
@@ -34,6 +35,42 @@ FEATURE_NAMES = (
     "ma60_gap_pct", "ma20_ma60_gap_pct", "rsi14", "drawdown_60d_pct",
     "volume_ratio_5_20",
 )
+
+
+def _normalize_regime(regime: Any) -> str:
+    """把多种体制词表归一到 {bull,bear,range,unknown}，供案例条件化使用。"""
+    if not regime:
+        return "unknown"
+    r = str(regime).strip().lower()
+    if r in ("unknown", "auto", ""):
+        return "unknown"
+    if "牛" in r or "bull" in r or "多头" in r or r in ("up", "uptrend"):
+        return "bull"
+    if "熊" in r or "bear" in r or "高波动" in r or "high" in r or "空头" in r or r in ("down", "downtrend"):
+        return "bear"
+    if "震荡" in r or "range" in r or "盘整" in r or "consolidat" in r or "sideway" in r:
+        return "range"
+    return "unknown"
+
+
+def _detect_regime(values: Sequence[float], t: int) -> str:
+    """仅用 values[0..t] 的点时体制判定（MA20/MA60 + 60日回撤），无前视泄漏。"""
+    if t < 60 or t >= len(values):
+        return "unknown"
+    window = values[:t + 1]
+    last = window[-1]
+    if last <= 0:
+        return "unknown"
+    ma20 = sum(window[-20:]) / 20.0
+    ma60 = sum(window[-60:]) / 60.0
+    peak = max(window[-60:])
+    drawdown = (last / peak - 1.0) if peak > 0 else 0.0
+    gap = (ma20 / ma60 - 1.0) if ma60 > 0 else 0.0
+    if gap > 0.02 and drawdown > -0.10:
+        return "bull"
+    if gap < -0.02 or drawdown < -0.15:
+        return "bear"
+    return "range"
 
 
 def _mean(values: Sequence[float]) -> float:
@@ -118,6 +155,15 @@ def _normalise_dates(dates: Sequence[Any], size: int) -> Tuple[List[str], bool]:
     if any(parsed[i] <= parsed[i - 1] for i in range(1, len(parsed))):
         return [str(x or "") for x in raw], False
     return [x.isoformat() for x in parsed], True
+
+
+def _finalize_forecast(forecast: ForecastDistribution, dates: Sequence[str],
+                       dated: bool, asset_type: str) -> ForecastDistribution:
+    if dated and dates:
+        forecast.as_of = str(dates[-1])
+        forecast.period_start = str(dates[-1])
+    forecast.asset_type = normalize_asset_type(asset_type)
+    return apply_asset_guardrails(forecast, asset_type)
 
 
 @dataclass
@@ -280,7 +326,10 @@ class CaseBasedForecastEngine:
         if len(vals) != len(prices):
             warnings.append("价格含非有限值，已拒绝整段序列以避免压缩时间轴")
             return [], [], False, warnings
-        if not vals or any(x <= 0 for x in vals):
+        if not vals:
+            warnings.append("历史价格序列为空，无可用输入，预测弃权")
+            return [], [], False, warnings
+        if any(x <= 0 for x in vals):
             warnings.append("价格必须全为正数；序列含非正价格，预测弃权")
             return [], [], False, warnings
         norm_dates, dated = _normalise_dates(dates, len(vals))
@@ -308,7 +357,7 @@ class CaseBasedForecastEngine:
                 continue
             rows.append(_TrainingCase(
                 features=feat, target=(values[t + days] / values[t] - 1.0) * 100.0,
-                case_id="current_history", symbol=symbol, regime="unknown",
+                case_id="current_history", symbol=symbol, regime=_detect_regime(values, t),
                 origin_index=t, target_index=t + days,
                 origin_date=parse_datetime(dates[t]) if dated else None,
                 target_date=parse_datetime(dates[t + days]) if dated else None,
@@ -398,6 +447,11 @@ class CaseBasedForecastEngine:
         total_global = sum(global_weights)
         global_weights = [w / total_global for w in global_weights]
         n_eff = 1.0 / sum(w * w for w in local_weights)
+        # 重叠目标窗会抬高有效样本量；按独立窗口数折扣，避免自相关虚高置信。
+        span = max(1, origin_index - self.lookback)
+        independent = max(1.0, span / max(1, days))
+        if len(train) > independent:
+            n_eff *= independent / len(train)
         shrink = n_eff / (n_eff + self.shrinkage)
         targets = [r.target for r in train]
 
@@ -427,6 +481,7 @@ class CaseBasedForecastEngine:
         p_down = shrink * event_prob("down", local_weights) + (1.0 - shrink) * event_prob("down", global_weights)
         total = max(1e-12, p_up + p_flat + p_down)
         p_up, p_flat, p_down = p_up / total, p_flat / total, p_down / total
+        quantiles_raw = {k: round(v, 4) for k, v in quantiles.items()}
         min_half = max(0.35, period_sigma * 0.35)
         quantiles["p05"] = min(quantiles["p05"], median - min_half)
         quantiles["p95"] = max(quantiles["p95"], median + min_half)
@@ -443,6 +498,7 @@ class CaseBasedForecastEngine:
         } for i in top]
         return {
             "quantiles": {k: round(v, 4) for k, v in quantiles.items()},
+            "quantiles_raw": quantiles_raw,
             "median": median, "mean": mean_ret, "p_up": p_up, "p_flat": p_flat,
             "p_down": p_down, "n_eff": n_eff, "sample_size": len(train),
             "threshold": threshold, "analogs": analogs,
@@ -464,10 +520,10 @@ class CaseBasedForecastEngine:
         buckets: List[List[int]] = [[] for _ in range(fold_count)]
         for idx, t in enumerate(eval_times):
             buckets[min(fold_count - 1, idx * fold_count // len(eval_times))].append(t)
-        all_brier, all_base, all_correct, all_ae, all_covered = [], [], [], [], []
+        all_brier, all_base, all_correct, all_ae, all_covered, all_covered_raw = [], [], [], [], [], []
         fold_metrics = []
         for fold_no, times in enumerate(buckets, start=1):
-            briers, bases, correct, aes, covered = [], [], [], [], []
+            briers, bases, correct, aes, covered, covered_raw = [], [], [], [], [], []
             for t in times:
                 origin_date = parse_datetime(dates[t]) if dated else None
                 train = self._training_cases(values, dates, dated, days, t, symbol, asset_type,
@@ -479,8 +535,9 @@ class CaseBasedForecastEngine:
                     continue
                 # 波动率阈值也只使用验证原点之前的数据，避免用全样本波动率泄漏未来。
                 local_vol = _stdev(_log_returns(values[max(0, t - 100):t + 1]))
-                # 当前体制标签可能包含未来信息；历史验证统一使用 unknown，避免体制泄漏。
-                pred = self._predict_training(train, current, symbol, "unknown", t, origin_date, days, local_vol)
+                # 点时体制：仅用验证原点及以前数据判定，与实盘条件化用同一检测器，无前视泄漏。
+                local_regime = _detect_regime(values, t)
+                pred = self._predict_training(train, current, symbol, local_regime, t, origin_date, days, local_vol)
                 if not pred:
                     continue
                 actual = (values[t + days] / values[t] - 1.0) * 100.0
@@ -492,6 +549,8 @@ class CaseBasedForecastEngine:
                 correct.append(1.0 if max(probs, key=probs.get) == actual_class else 0.0)
                 aes.append(abs(pred["median"] - actual))
                 covered.append(1.0 if pred["quantiles"]["p05"] <= actual <= pred["quantiles"]["p95"] else 0.0)
+                raw_q = pred.get("quantiles_raw") or pred["quantiles"]
+                covered_raw.append(1.0 if raw_q["p05"] <= actual <= raw_q["p95"] else 0.0)
             if not briers:
                 continue
             brier, baseline = _mean(briers), _mean(bases)
@@ -503,12 +562,14 @@ class CaseBasedForecastEngine:
                 "direction_accuracy": round(_mean(correct), 4),
                 "magnitude_mae_pct": round(_mean(aes), 4),
                 "interval_coverage": round(_mean(covered), 4),
+                "interval_coverage_raw": round(_mean(covered_raw), 4),
             })
             all_brier.extend(briers)
             all_base.extend(bases)
             all_correct.extend(correct)
             all_ae.extend(aes)
             all_covered.extend(covered)
+            all_covered_raw.extend(covered_raw)
         if not all_brier:
             return {"evaluated": 0, "note": "样本外预测均未达到最低训练样本"}
         brier, baseline = _mean(all_brier), _mean(all_base)
@@ -523,6 +584,8 @@ class CaseBasedForecastEngine:
             "direction_accuracy": round(_mean(all_correct), 4),
             "magnitude_mae_pct": round(_mean(all_ae), 4),
             "interval_coverage": round(_mean(all_covered), 4),
+            "interval_coverage_raw": round(_mean(all_covered_raw), 4),
+            "interval_coverage_note": "interval_coverage 含强制展宽；interval_coverage_raw 为展宽前经验分位覆盖率",
             "positive_fold_ratio": round(positive_folds, 4),
             "stability_score": round(stability, 4),
             "method": "expanding_window_purged_embargo",
@@ -556,21 +619,25 @@ class CaseBasedForecastEngine:
         if volumes and len(vol_values) != len(values):
             vol_values = []
             warnings.append("成交量长度与价格不一致，量价特征按缺失处理")
-        regime = str(regime or "unknown").lower()
         n = len(values)
+        regime = _normalize_regime(regime)
+        if regime == "unknown" and n >= 61:
+            regime = _detect_regime(values, n - 1)
         rets = _log_returns(values[-min(101, n):]) if n >= 2 else []
         daily_vol = _stdev(rets) if len(rets) >= 2 else 0.0
         current_features = _features(values, vol_values, n - 1) if values else None
         origin_date = parse_datetime(norm_dates[-1]) if dated else None
         train = self._training_cases(values, norm_dates, dated, days, n - 1, symbol, asset_type,
-                                     vol_values, point_in_time=False,
+                                     vol_values, point_in_time=True,
                                      validation_date=origin_date) if values else []
         if not train or current_features is None:
-            return ForecastDistribution(
+            return _finalize_forecast(ForecastDistribution(
                 horizon=label, horizon_days=days, direction="neutral", quality="insufficient",
+                probability_up=0.0, probability_down=0.0, probability_flat=0.0,
+                median_return_pct=0.0, mean_return_pct=0.0, quantiles={},
                 abstain=True, confidence=0.0, sample_size=len(train), method="case_knn_purged_v16",
                 regime=regime, warnings=warnings + ["历史案例或当前特征不足，无法估计该周期分布"],
-            )
+            ), norm_dates, dated, asset_type)
         pred = self._predict_training(train, current_features, symbol, regime, n - 1,
                                       origin_date, days, daily_vol)
         validation = self._validate(values, norm_dates, dated, days, symbol, asset_type,
@@ -622,11 +689,14 @@ class CaseBasedForecastEngine:
                 direction = "bullish"
             elif pred["p_down"] - pred["p_up"] >= 0.08 and pred["median"] < -pred["threshold"] * 0.25:
                 direction = "bearish"
-        return ForecastDistribution(
+        return _finalize_forecast(ForecastDistribution(
             horizon=label, horizon_days=days, direction=direction,
-            probability_up=round(pred["p_up"], 4), probability_down=round(pred["p_down"], 4),
-            probability_flat=round(pred["p_flat"], 4), median_return_pct=round(pred["median"], 3),
-            mean_return_pct=round(pred["mean"], 3), quantiles=pred["quantiles"],
+            probability_up=(0.0 if abstain else round(pred["p_up"], 4)),
+            probability_down=(0.0 if abstain else round(pred["p_down"], 4)),
+            probability_flat=(0.0 if abstain else round(pred["p_flat"], 4)),
+            median_return_pct=(0.0 if abstain else round(pred["median"], 3)),
+            mean_return_pct=(0.0 if abstain else round(pred["mean"], 3)),
+            quantiles=({} if abstain else pred["quantiles"]),
             confidence=round(confidence, 3), sample_size=len(train),
             effective_sample_size=round(pred["n_eff"], 2), method="case_knn_purged_v16",
             brier_score=validation.get("brier"), baseline_brier=validation.get("baseline_brier"),
@@ -634,8 +704,8 @@ class CaseBasedForecastEngine:
             warnings=list(dict.fromkeys(warnings)), analogs=pred["analogs"], validation=validation,
             regime=regime, feature_snapshot={k: round(v, 4) for k, v in zip(FEATURE_NAMES, current_features)},
             playbook=self._playbook(label, days, pred["quantiles"], values[-1], abstain),
-            stability_score=stability,
-        )
+            stability_score=stability, event_threshold=pred["threshold"],
+        ), norm_dates, dated, asset_type)
 
     def forecast_multi(self, prices: Sequence[float],
                        horizons: Optional[Sequence[Tuple[str, int]]] = None,

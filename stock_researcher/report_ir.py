@@ -9,7 +9,7 @@ ResearchReport 先归一成一个与格式无关的文档树，Word / PPT / PDF 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 IR_VERSION = "13.0"
 

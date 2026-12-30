@@ -16,10 +16,9 @@
 from __future__ import annotations
 
 import json
-import re
 import urllib.parse
 import urllib.request
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from stock_researcher.data_cache import TTL_FINANCIAL_STATEMENT, TTL_F10_GOVERNANCE, cached
 

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 Research Intelligence Hub — 统一数据契约。
 
 每条事实带 as_of / source / quality；分析结论可回溯到证据。
@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-SCHEMA_VERSION = "16.0"
+SCHEMA_VERSION = "17.2"
 DISCLAIMER = (
     "本报告仅用于研究与教育，不构成个性化投资建议、交易指令或收益保证。"
     "概率、区间与情景均为条件估计，会随数据更新而变化；历史表现不代表未来。"
@@ -144,9 +144,7 @@ def _fmt_pct(value: Any, digits: int = 2) -> str:
     return "—" if v is None else f"{v:+.{digits}f}%"
 
 
-def _fmt_num(value: Any, digits: int = 2) -> str:
-    v = safe_float(value, None)
-    return "—" if v is None else f"{v:.{digits}f}"
+
 
 @dataclass
 class Evidence:
@@ -348,7 +346,7 @@ class PriceSeries:
             else:
                 self.dates = list(self.dates) + [""] * (n - len(self.dates))
         if not self.as_of:
-            self.as_of = self.dates[-1] if self.dates else now_iso()
+            self.as_of = self.dates[-1] if self.dates else ""
 
     @property
     def last(self) -> Optional[float]:
@@ -378,10 +376,23 @@ class FundSnapshot:
     source: str = ""
     quality: str = "unavailable"
     warnings: List[str] = field(default_factory=list)
+    expense_ratio: Optional[float] = None
+    management_fee: Optional[float] = None
+    custody_fee: Optional[float] = None
+    fund_size_yi: Optional[float] = None
+    manager_tenure_years: Optional[float] = None
+    top10_holding_pct: Optional[float] = None
+    benchmark: str = ""
+    holdings_as_of: str = ""
+    manager: str = ""
+    style: str = ""
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for attr in ("official_nav", "estimated_nav", "estimate_pct",
-                     "market_price", "iopv", "premium_pct"):
+                     "market_price", "iopv", "premium_pct", "expense_ratio",
+                     "management_fee", "custody_fee", "fund_size_yi",
+                     "manager_tenure_years", "top10_holding_pct"):
             setattr(self, attr, safe_float(getattr(self, attr), None))
         if self.premium_pct is None and self.market_price and self.iopv:
             self.premium_pct = pct(self.market_price - self.iopv, self.iopv)
@@ -447,7 +458,7 @@ class FuturesCurve:
                            c.contract),
         )
         if not self.as_of:
-            self.as_of = now_iso()
+            self.as_of = next((c.timestamp for c in self.contracts if c.timestamp), "")
         if self.contracts and self.quality == "unavailable":
             self.quality = "actual"
 
@@ -527,6 +538,18 @@ class ForecastDistribution:
     playbook: Dict[str, Any] = field(default_factory=dict)
     stability_score: Optional[float] = None
     target_date: str = ""
+    event_threshold: float = 0.0  # 方向事件阈值（%），校准 hit 须与此一致
+    asset_type: str = "stock"
+    as_of: str = ""
+    period_start: str = ""
+    period_end: str = ""
+    time_basis: str = "trading_days"
+    time_range: str = ""
+    interval_level: float = 0.90
+    confidence_level: str = "low"
+    confidence_explanation: str = ""
+    assumptions: List[str] = field(default_factory=list)
+    disclaimer: str = DISCLAIMER
 
     def __post_init__(self) -> None:
         up = safe_float(self.probability_up, None)
@@ -541,9 +564,28 @@ class ForecastDistribution:
             self.probability_down = round(self.probability_down / total, 4)
             self.probability_flat = round(max(0.0, 1.0 - self.probability_up - self.probability_down), 4)
         self.confidence = clamp(safe_float(self.confidence, 0.0) or 0.0, 0.0, 1.0)
+        self.interval_level = clamp(safe_float(self.interval_level, 0.9) or 0.9, 0.0, 1.0)
+        if not self.asset_type:
+            self.asset_type = "stock"
+        if not self.confidence_level:
+            self.confidence_level = "abstain" if self.abstain else "high" if self.confidence >= 0.75 else "medium" if self.confidence >= 0.5 else "low"
+        if not self.time_basis:
+            self.time_basis = "trading_days"
+        if not self.time_range:
+            start = f"自数据截止日 {self.period_start or self.as_of} 起" if (self.period_start or self.as_of) else ""
+            self.time_range = f"{start}未来 {self.horizon_days} 个交易日" if start else f"未来 {self.horizon_days} 个交易日（缺少数据日期）"
+        if not self.disclaimer:
+            self.disclaimer = DISCLAIMER
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.abstain:
+            # 弃权时不向外输出占位概率/收益/分位数（内部字段仍为数值以兼容计算）。
+            data.update({
+                "probability_up": None, "probability_down": None, "probability_flat": None,
+                "median_return_pct": None, "mean_return_pct": None, "quantiles": {},
+            })
+        return data
 
 @dataclass
 class AssetAnalysis:
@@ -611,6 +653,8 @@ class ResearchReport:
     prediction_playbook: List[Dict[str, Any]] = field(default_factory=list)
     tracking: Dict[str, Any] = field(default_factory=dict)
     behavior_insights: Dict[str, Any] = field(default_factory=dict)
+    asset_profile: Dict[str, Any] = field(default_factory=dict)
+    forecast_conventions: Dict[str, Any] = field(default_factory=dict)
     disclaimer: str = DISCLAIMER
 
     def to_dict(self) -> Dict[str, Any]:
@@ -642,6 +686,8 @@ class ResearchReport:
             "prediction_playbook": self.prediction_playbook,
             "tracking": self.tracking,
             "behavior_insights": self.behavior_insights,
+            "asset_profile": self.asset_profile,
+            "forecast_conventions": self.forecast_conventions,
             "disclaimer": self.disclaimer,
         }
 
@@ -656,8 +702,11 @@ def report_to_markdown(report: ResearchReport) -> str:
     lines.append("")
     lines.append(f"- 标的：`{report.symbol}`（{report.asset_type}）")
     lines.append(f"- 生成时间：{report.generated_at}")
-    lines.append(f"- 数据截止：{report.data_cutoff or report.as_of}")
-    lines.append(f"- 综合方向：**{report.direction}**｜置信度 {report.confidence:.0%}｜评分 {report.score:+.1f}/100")
+    lines.append(f"- 数据截止：{report.data_cutoff or report.as_of or '未知（无有效行情时间戳）'}")
+    if report.data_quality and report.data_quality.status == "insufficient":
+        lines.append(f"- 综合方向：**暂不判断（数据不足 insufficient）**｜置信度 {report.confidence:.0%}｜评分：暂不形成有效评分（内部占位值 {report.score:+.1f}）")
+    else:
+        lines.append(f"- 综合方向：**{report.direction}**｜置信度 {report.confidence:.0%}｜评分 {report.score:+.1f}/100")
     lines.append("")
     lines.append("## 一、结论摘要")
     lines.append(report.executive_summary or "数据不足，暂不形成方向性结论。")
@@ -670,27 +719,35 @@ def report_to_markdown(report: ResearchReport) -> str:
 
     lines.append("## 二、多周期概率预测")
     if report.forecasts:
-        lines.append("| 周期 | 方向 | 上涨概率 | 震荡概率 | 下跌概率 | 中位收益 | 90%区间 | 置信度 | 质量 |")
-        lines.append("|---|---|---:|---:|---:|---:|---|---:|---|")
+        lines.append("> 时间范围以数据截止日为起点，按交易日计算；具体目标日需结合交易所交易日历。置信度是样本量、有效样本量、样本外技能、分折稳定性与区间宽度的综合可信程度，不等于上涨概率。")
+        lines.append("")
+        lines.append("| 周期 | 时间范围 | 方向 | 上涨/震荡/下跌 | 中位收益 | 90%区间 | 置信度 | 质量 |")
+        lines.append("|---|---|---|---:|---:|---|---:|---|")
         for f in report.forecasts:
             q05 = f.quantiles.get("p05")
             q95 = f.quantiles.get("p95")
             interval = f"{_fmt_pct(q05)} ~ {_fmt_pct(q95)}" if q05 is not None and q95 is not None else "—"
+            time_range = f.time_range or f"未来 {f.horizon_days} 个交易日"
             if f.abstain:
                 # 弃权行不打印分布数值：读者会把默认 50/45 当成模型结论。
                 lines.append(
-                    f"| {f.horizon} | 弃权 | — | — | — | — | — | "
+                    f"| {f.horizon} | {time_range} | 弃权 | — | — | — | "
                     f"{f.confidence:.0%} | {f.quality} |"
                 )
                 continue
             lines.append(
-                f"| {f.horizon} | {f.direction} | {f.probability_up:.0%} | "
-                f"{f.probability_flat:.0%} | {f.probability_down:.0%} | "
+                f"| {f.horizon} | {time_range} | {f.direction} | "
+                f"{f.probability_up:.0%}/{f.probability_flat:.0%}/{f.probability_down:.0%} | "
                 f"{_fmt_pct(f.median_return_pct)} | {interval} | {f.confidence:.0%} | {f.quality} |"
             )
         lines.append("")
         lines.append("> 概率来自历史条件样本的非参数估计；样本不足或校准不佳时会标记弃权，不强行给方向。")
         lines.append("")
+        for f in report.forecasts:
+            if f.confidence_explanation:
+                lines.append(f"- **{f.horizon} 置信度说明**：{f.confidence_explanation}")
+        if any(f.confidence_explanation for f in report.forecasts):
+            lines.append("")
         validated = [f for f in report.forecasts if (f.validation or {}).get("evaluated", 0)]
         if validated:
             lines.append("### 样本外验证")
@@ -787,8 +844,14 @@ def report_to_markdown(report: ResearchReport) -> str:
         lines.append(f"- 过期字段：{', '.join(dq.stale_fields)}")
     if dq.conflicts:
         lines.append(f"- 来源冲突：{', '.join(dq.conflicts)}")
-    for warning in dq.warnings + report.warnings:
-        lines.append(f"- ⚠️ {warning}")
+    risk_texts = {str(r) for r in report.risks}
+    seen_warn: set = set()
+    for warning in list(dq.warnings) + list(report.warnings):
+        wtext = str(warning)
+        if wtext in seen_warn or wtext in risk_texts:
+            continue
+        seen_warn.add(wtext)
+        lines.append(f"- ⚠️ {wtext}")
     lines.append("")
 
     lines.append("## 六、证据链")

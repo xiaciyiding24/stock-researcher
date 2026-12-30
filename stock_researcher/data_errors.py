@@ -6,8 +6,55 @@
 为所有数据获取模块提供标准化的异常类和结果包装。
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
+import errno
+import http.client
+import socket
 import ssl
+import urllib.error
+
+
+# 只有「同一请求再发一次可能成功」的瞬时故障才值得重试；其余立即失败。
+_RETRYABLE_ERRNOS = frozenset({
+    errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE,
+    errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH,
+    errno.ENETDOWN, errno.EHOSTDOWN, errno.EAGAIN,
+})
+_RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 509})
+
+
+def is_retryable_error(exc: BaseException) -> bool:
+    """判定网络异常是否值得重试+退避。
+
+    可重试：超时、5xx/408/425/429、连接被重置或中断、响应不完整。
+    不可重试：DNS 解析失败、拒连、TLS 证书/协议错误、4xx、编码与参数错误。
+    后者在同一进程里再试 N 次结果不变，只会把多源降级链路的等待时间成倍放大
+    （实测一次 build_topdown 离线时能累计上百秒退避）。
+    """
+    if exc is None:
+        return False
+    # HTTPError 是 URLError 的子类，必须先判
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _RETRYABLE_HTTP_STATUS
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        return is_retryable_error(reason) if isinstance(reason, BaseException) else False
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    # 下面三类都是 OSError 子类，必须排在 OSError 之前
+    if isinstance(exc, ssl.SSLError):
+        return False
+    if isinstance(exc, socket.gaierror):
+        return False
+    if isinstance(exc, ConnectionRefusedError):
+        return False
+    if isinstance(exc, ConnectionError):     # reset / aborted / broken pipe
+        return True
+    if isinstance(exc, http.client.HTTPException):  # IncompleteRead / BadStatusLine
+        return True
+    if isinstance(exc, OSError):
+        return exc.errno in _RETRYABLE_ERRNOS
+    return False
 
 
 class StockResearcherError(Exception):
@@ -25,27 +72,6 @@ class DataSourceError(StockResearcherError):
         self.retryable = retryable
 
 
-class MarketNotSupportedError(StockResearcherError):
-    """不支持的市场"""
-    def __init__(self, market: str):
-        super().__init__(f"不支持的市场: {market}。支持: cn, hk, us")
-        self.market = market
-
-
-class InvalidCodeError(StockResearcherError):
-    """无效的股票/基金代码"""
-    def __init__(self, code: str, market: str = ""):
-        msg = f"无效代码: {code}"
-        if market:
-            msg += f" (市场: {market})"
-        super().__init__(msg)
-        self.code = code
-
-
-class DataNotAvailableError(StockResearcherError):
-    """数据不可用 — 非交易时段或数据源暂无数据"""
-    def __init__(self, message: str = "数据暂不可用"):
-        super().__init__(message)
 
 
 def make_result(ok: bool = False, data: Dict = None, error: str = None,
@@ -80,7 +106,6 @@ def handle_request(url: str, timeout: int = 10,
     Raises:
         DataSourceError: 所有网络/解析异常统一转换
     """
-    import ssl
     import time
     import urllib.request
 
@@ -101,6 +126,8 @@ def handle_request(url: str, timeout: int = 10,
                 return resp.read()
         except Exception as e:
             last_err = e
+            if not is_retryable_error(e):
+                break
             if attempt < retries - 1:
                 wait = 2 ** attempt
                 time.sleep(wait)
@@ -108,7 +135,7 @@ def handle_request(url: str, timeout: int = 10,
     raise DataSourceError(
         f"请求失败 [{url[:80]}]: {last_err}",
         source=url,
-        retryable=True,
+        retryable=is_retryable_error(last_err),
     )
 
 

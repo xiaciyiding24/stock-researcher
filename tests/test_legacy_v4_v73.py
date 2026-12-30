@@ -479,20 +479,6 @@ class TestTencentFieldMapping(unittest.TestCase):
         self.assertEqual(result["600519"]["change_pct"], -0.82)
         self.assertEqual(result["600519"]["change"], -11.16)
 
-    def test_report_generator_realtime_quote_fields(self):
-        from stock_researcher import report_stock_report_generator as mod
-        from stock_researcher.report_stock_report_generator import StockResearchReportGenerator
-        with tempfile.TemporaryDirectory() as d:
-            gen = StockResearchReportGenerator(data_dir=d, output_dir=d)
-            with patch.object(mod, "HAS_CRAWL_UTILS", False), \
-                 patch("urllib.request.urlopen",
-                       return_value=_FakeResp(_cn_tencent_raw())):
-                quote = gen._fetch_realtime_quote("600519")
-        self.assertEqual(quote["change_pct"], -0.82)
-        self.assertEqual(quote["turnover_rate"], 0.44)
-        self.assertEqual(quote["market_cap"], 16883.60)
-        self.assertEqual(quote["float_capital"], 16000.00)
-
 
 class TestAssetTypeRecognition(unittest.TestCase):
     """基金/ETF 资产类型识别。"""

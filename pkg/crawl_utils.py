@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import json
-import os
+import errno
+import http.client
+import socket
+import ssl
 import time
 import urllib.request
 import urllib.error
@@ -27,6 +30,30 @@ DEFAULT_HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
+# 瞬时故障才值得重试；DNS 失败/拒连/TLS/4xx 再试结果不变，只会拖慢降级链路。
+_RETRYABLE_ERRNOS = frozenset({
+    errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE, errno.ETIMEDOUT,
+    errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTDOWN,
+    errno.EAGAIN,
+})
+_RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 509})
+
+
+def is_retryable(exc: BaseException) -> bool:
+    """本模块自带判定，保持 crawl_utils 可脱离 stock_researcher 独立使用。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _RETRYABLE_HTTP_STATUS
+    if isinstance(exc, urllib.error.URLError):
+        return isinstance(exc.reason, BaseException) and is_retryable(exc.reason)
+    if isinstance(exc, (ssl.SSLError, socket.gaierror, ConnectionRefusedError)):
+        return False
+    if isinstance(exc, (TimeoutError, socket.timeout, ConnectionError,
+                        http.client.HTTPException)):
+        return True
+    if isinstance(exc, OSError):
+        return exc.errno in _RETRYABLE_ERRNOS
+    return False
+
 
 # ── HTTP 请求（stdlib urllib，零依赖）────────────────────────
 def safe_request(
@@ -41,7 +68,7 @@ def safe_request(
         url: 请求地址
         timeout: 超时秒数
         headers: 自定义请求头
-        retries: 失败重试次数
+        retries: 失败重试次数（仅对瞬时网络错误生效）
 
     Returns:
         响应内容 bytes，失败返回 None
@@ -52,7 +79,9 @@ def safe_request(
             req = urllib.request.Request(url, headers=hdrs)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
-        except Exception:
+        except Exception as exc:
+            if not is_retryable(exc):
+                return None
             if attempt < retries:
                 time.sleep(0.5 * (attempt + 1))
     return None
@@ -137,6 +166,7 @@ def detect_encoding(raw: bytes, default: str = "utf-8") -> str:
 __all__ = [
     "safe_request",
     "fetch_json",
+    "is_retryable",
     "today_str",
     "read_json",
     "write_json",

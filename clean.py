@@ -6,6 +6,7 @@
 
 用法：
   python clean.py --dry-run        # 只列出问题项（推荐先跑）
+  python clean.py --verify-source  # 校验项目根目录是否可直接作为上传集
   python clean.py --zip            # 出技能包 zip（源码树只读，产物与暂存都在包外）
   python clean.py --upload-text    # 把技能包 zip 展开成纯文本上传目录（禁用 zip 时使用）
   python clean.py --bundle         # 把技能包 zip 转成单个纯文本 base64 清单文件
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Any, Dict
 
 SKILL_DIR = Path(__file__).resolve().parent
 
@@ -118,7 +120,7 @@ SECURITY_EXCLUDE = (
 # 技能包（SkillHub 上传路径）额外剔除：开发/构建脚本 + 专家包专属件
 SKILL_ONLY_EXCLUDE = (
     "tests", "runtests.py", "clean.py", ".git", "dist",
-    "build_expert_package.py", ".codebuddy-plugin", "agents",
+    "build_expert_package.py", ".codebuddy-plugin", "agents", "assets",
 )
 
 # 交付包内不允许出现的进程/shell 动作（构建闸门按"去掉注释与字符串后的代码流"判定）
@@ -169,7 +171,8 @@ def _package_members(extra_exclude=()):
 
 
 def _scan_binary() -> list:
-    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "data", "dist"}
+    # dist/ 也必须扫描：平台上传项目根目录时不会忽略旧 zip。
+    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "data"}
     return [f for f in SKILL_DIR.rglob("*")
             if f.is_file() and f.suffix.lower() in BINARY_EXTS
             and not any(part in ignored for part in f.relative_to(SKILL_DIR).parts)]
@@ -220,6 +223,48 @@ def _source_files():
         yield f
 
 
+def _root_upload_files():
+    """平台实际上传项目根目录时的候选：连 dist/、data/、无扩展名文件也计入。"""
+    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa"}
+    for path in SKILL_DIR.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in ignored for part in path.relative_to(SKILL_DIR).parts):
+            continue
+        yield path
+
+
+# 平台上传项目根目录时会把 VCS/运行时目录一并扫描，而 _root_upload_files() 刻意
+# 忽略它们（否则 .git/index 这类二进制会让源码树永远过不了自检）。副作用是自检
+# 只报得出 .gitignore/LICENSE 几个问题，平台却按 .git/COMMIT_EDITMSG 这种无扩展名
+# 文件直接拒收。这里把它们单独点出来，别让同一处坑踩两次。
+PLATFORM_SCANNED_IGNORED = (".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa")
+
+
+def _platform_blocked_dirs() -> list:
+    """[(目录名, 文件数, 平台会拒收的示例相对路径)]。"""
+    out = []
+    for name in PLATFORM_SCANNED_IGNORED:
+        total = 0
+        first = ""
+        bad = ""
+        for d in SKILL_DIR.rglob(name):
+            if not d.is_dir():
+                continue
+            for p in d.rglob("*"):
+                if not p.is_file():
+                    continue
+                total += 1
+                rel = _rel(p.relative_to(SKILL_DIR))
+                if not first:
+                    first = rel
+                if not bad and not _is_text_file(p)[0]:
+                    bad = rel
+        if total:
+            out.append((name, total, bad or first))
+    return out
+
+
 def _package_size() -> int:
     return sum(f.stat().st_size for f in _source_files())
 
@@ -246,6 +291,63 @@ def _skill_frontmatter_bytes() -> int:
 def _source_file_count() -> int:
     """平台按上传候选计数：tests/、构建脚本算，VCS/运行时/字节码不算。"""
     return sum(1 for _ in _source_files())
+
+
+def source_upload_issues() -> Dict[str, Any]:
+    """收集项目根目录作为上传集时的问题，不修改任何文件。"""
+    files = list(_root_upload_files())
+    bad_types = []
+    for path in files:
+        ok, why = _is_text_file(path)
+        if not ok:
+            bad_types.append((_rel(path.relative_to(SKILL_DIR)), why))
+    deep = [_rel(path.relative_to(SKILL_DIR)) for path in files
+            if len(path.relative_to(SKILL_DIR).parts) > 2]
+    total = sum(path.stat().st_size for path in files)
+    blocked = _platform_blocked_dirs()
+    issues = []
+    if bad_types:
+        issues.append(f"{len(bad_types)} 个非纯文本文件")
+    if deep:
+        issues.append(f"{len(deep)} 个文件超过两级目录")
+    if blocked:
+        issues.append(f"{sum(n for _, n, _ in blocked)} 个文件位于平台会扫描的 VCS/运行时目录")
+    if len(files) > FILE_COUNT_LIMIT:
+        issues.append(f"文件数 {len(files)} 超过 {FILE_COUNT_LIMIT}")
+    if total > SIZE_LIMIT:
+        issues.append(f"总大小 {total} B 超过 {SIZE_LIMIT} B")
+    return {
+        "files": files,
+        "file_count": len(files),
+        "total_bytes": total,
+        "bad_types": bad_types,
+        "deep": deep,
+        "blocked_dirs": blocked,
+        "issues": issues,
+    }
+
+
+def verify_source_upload() -> list:
+    """按平台规则校验项目根目录；失败时明确提示改用 --upload-text。"""
+    report = source_upload_issues()
+    assert not report["bad_types"], (
+        f"根目录含不受支持的文件类型：{report['bad_types'][:10]}；"
+        "请删除二进制文件或运行 python clean.py --zip 后执行 --upload-text")
+    assert not report["blocked_dirs"], (
+        f"根目录含平台会一并扫描的 VCS/运行时目录：{report['blocked_dirs']}；"
+        "直传必被拒（如 .git/COMMIT_EDITMSG 无扩展名），"
+        "请运行 python clean.py --zip 后执行 --upload-text，上传纯文本产物目录")
+    assert not report["deep"], f"根目录超过两级目录：{report['deep'][:10]}"
+    assert report["file_count"] <= FILE_COUNT_LIMIT, (
+        f"根目录 {report['file_count']} 个文件超过 {FILE_COUNT_LIMIT}；请使用 --upload-text")
+    assert report["total_bytes"] <= SIZE_LIMIT, (
+        f"根目录 {report['total_bytes']} B 超过 {SIZE_LIMIT} B；请使用 --upload-text")
+    return [
+        ("文件类型", f"{report['file_count']} 个全部 UTF-8 纯文本"),
+        ("目录层级", "最深两级"),
+        ("文件数", f"{report['file_count']} / {FILE_COUNT_LIMIT}"),
+        ("体积", f"{report['total_bytes']} B / {SIZE_LIMIT} B"),
+    ]
 
 
 def dry_run():
@@ -280,6 +382,24 @@ def dry_run():
     fm_bytes = _skill_frontmatter_bytes()
     print(f"== SKILL.md frontmatter == {fm_bytes} B "
           f"{'✅' if fm_bytes <= 6144 else '⚠️ 超 6KB，市场解析正文会失败'}")
+    source = source_upload_issues()
+    print("== 项目根目录上传预检 ==")
+    if source["bad_types"]:
+        print(f"  不受支持文件：{source['bad_types'][:10]}")
+    if source["deep"]:
+        print(f"  超两级目录：{source['deep'][:10]}")
+    if source["blocked_dirs"]:
+        print("  平台会一并扫描（上面的计数刻意忽略了它们，直传必被拒）：")
+        for name, count, sample in source["blocked_dirs"]:
+            print(f"    {name}/ 含 {count} 个文件，例如 {sample}")
+    print(f"  文件数：{source['file_count']} / {FILE_COUNT_LIMIT}")
+    print(f"  总体积：{source['total_bytes']} / {SIZE_LIMIT} B")
+    if source["issues"]:
+        print("  ⚠️ 根目录不能直接上传：" + "；".join(source["issues"]))
+        print("  请运行 python clean.py --zip 生成技能包，再运行 --upload-text 上传纯文本目录。")
+        return 1
+    print("  ✅ 根目录可作为纯文本上传集")
+    return 0
 
 
 
@@ -441,7 +561,11 @@ def _gate_smoke(staging_top: Path) -> str:
 # ── 纯文本上传转换（平台禁止二进制 .zip，且文件数须 < 200）─────────────────
 def _default_skill_zip() -> Path:
     name, version = _skill_meta()
-    return SKILL_DIR / "dist" / f"{name}-skill-{version}.zip"
+    filename = f"{name}-skill-{version}.zip"
+    external = ZIP_OUT_DIR / filename
+    if external.is_file():
+        return external
+    return SKILL_DIR / "dist" / filename
 
 
 def _read_skill_zip(zip_in: Path = None) -> tuple:
@@ -528,14 +652,28 @@ def verify_upload_dir(target: Path, name: str = None) -> list:
     return checks
 
 
+def _reset_output_dir(top: Path) -> None:
+    """清空产物目录；绝不允许它与源码树重合。
+
+    --out-dir 指到源码树的父目录时，<out-dir>/<name> 正好就是源码树本身，
+    此时 rmtree 会连 .git 一起删掉整个项目。
+    """
+    if not top.exists():
+        return
+    assert top.resolve() != SKILL_DIR.resolve(), (
+        f"产物目录 {top} 与源码树重合，拒绝执行；请换一个 --out-dir")
+    assert not (top / ".git").is_dir(), (
+        f"产物目录 {top} 内含 .git/，看起来是源码树而非旧产物，拒绝删除")
+    shutil.rmtree(top)
+
+
 def prepare_text_upload(out_dir: Path = None, zip_in: Path = None) -> Path:
     """把技能包 zip 展开为纯文本文件目录（不含 zip 容器），供禁用二进制时上传。"""
     name, version = _skill_meta()
     zip_path, members = _read_skill_zip(zip_in)
     dest_root = Path(out_dir).expanduser() if out_dir else ZIP_OUT_DIR / "upload-text"
     top = dest_root / name
-    if top.exists():
-        shutil.rmtree(top)
+    _reset_output_dir(top)
     top.mkdir(parents=True)
     for rel, text in members:
         dst = top / rel
@@ -578,8 +716,7 @@ def restore_text_bundle(bundle_file: Path, out_dir: Path) -> Path:
     assert data.get("format") == "stock-researcher-text-bundle-v1", "清单格式不匹配"
     name = data.get("name") or _skill_meta()[0]
     top = Path(out_dir).expanduser() / name
-    if top.exists():
-        shutil.rmtree(top)
+    _reset_output_dir(top)
     for item in data["files"]:
         rel = _rel(item["path"])
         ok, why = _is_text_bytes(item["content"].encode("utf-8"))
@@ -650,9 +787,10 @@ def build_skill_zip(out_dir: Path = ZIP_OUT_DIR) -> Path:
     return zip_path
 
 
-if __name__ == "__main__":
+def main() -> int:
     ap = argparse.ArgumentParser(description="交付前清理 + 技能包出包 + 纯文本上传转换与校验")
-    ap.add_argument("--dry-run", action="store_true", help="只列出不删除")
+    ap.add_argument("--dry-run", action="store_true", help="只列出问题项")
+    ap.add_argument("--verify-source", action="store_true", help="校验项目根目录是否可直接上传")
     ap.add_argument("--zip", action="store_true", help="出技能包 zip（不删源码树任何文件）")
     ap.add_argument("--upload-text", action="store_true", help="把 zip 展开为纯文本上传目录")
     ap.add_argument("--bundle", action="store_true", help="把 zip 转成单个纯文本 JSON 清单")
@@ -664,8 +802,18 @@ if __name__ == "__main__":
     ap.add_argument("--binary", action="store_true", help="只删二进制文件")
     args = ap.parse_args()
     if args.dry_run:
-        dry_run()
-    elif args.zip:
+        return dry_run()
+    if args.verify_source:
+        try:
+            checks = verify_source_upload()
+        except AssertionError as exc:
+            print(f"❌ 项目根目录不能直接上传：{exc}")
+            return 1
+        print("✅ 项目根目录上传校验通过")
+        for k, v in checks:
+            print(f"   - {k}：{v}")
+        return 0
+    if args.zip:
         build_skill_zip(Path(args.out_dir).expanduser() if args.out_dir else ZIP_OUT_DIR)
     elif args.upload_text:
         prepare_text_upload(Path(args.out_dir) if args.out_dir else None,
@@ -686,3 +834,8 @@ if __name__ == "__main__":
         binary_only()
     else:
         full()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,8 +1,8 @@
 {
-  "version": "17.0.0",
-  "research_capability_version": "17.0.0",
-  "mcp_tools": 27,
-  "last_updated": "2026-12-23",
+  "version": "17.2.1",
+  "research_capability_version": "17.2.1",
+  "mcp_tools": 29,
+  "last_updated": "2026-12-30",
   "security_notice": "请使用环境变量配置API密钥（如 DEEPSEEK_API_KEY），不要在此文件中填写任何明文密钥。",
   "data_sources": {
     "stock_price": {
@@ -268,6 +268,14 @@
     "sync_log_keep": 200,
     "note": "知识库交互（v9.8）：12 适配器 local/obsidian/ima/dify/ragflow/fastgpt/maxkb/yuque/feishu/notion/siyuan/logseq；凭证全走环境变量（RAGFLOW/FASTGPT/MAXKB/YUQUE/FEISHU/NOTION/SIYUAN/LOGSEQ 前缀），勿在此填写明文密钥"
   },
+  "sharing": {
+    "default_visibility": "private",
+    "store_path_env": "STOCK_RESEARCHER_SHARE_STORE",
+    "actor_env": "STOCK_RESEARCHER_ACTOR",
+    "permission_model": "local_declarative_identity_not_authentication",
+    "roles": ["owner", "editor", "viewer"],
+    "visibilities": ["private", "unlisted", "public"]
+  },
   "notifications": {
     "channels": [
       "console"
@@ -281,8 +289,8 @@
     }
   },
   "_version_info": {
-    "version": "17.0.0",
-    "release_date": "2026-12-23",
-    "codename": "Slim Refactor: Module Consolidation + Legacy-Path Compatibility"
+    "version": "17.2.1",
+    "release_date": "2026-12-30",
+    "codename": "Fail-Fast Degradation + Package Slimming"
   }
 }

@@ -175,19 +175,23 @@ def fetch_quote(code, silent=False, max_retries=3):
                     "high": fval(f[33]), "low": fval(f[34]),
                     "amount": fval(f[38]), "change": fval(f[31]),
                     "chg_pct": fval(f[32]),
+                    "tc_symbol": (f"us{f[2].strip()}" if market == "us" else
+                                  f"hk{norm}" if market == "hk" else f"{prefix}{norm}"),
                 }
-                # 市场特定字段
+                # 市场特定字段（港股 f[39]=PE，f[38] 为占位，f[37]=成交额，f[47] 是 PB 不是 PE）
                 if market == "cn":
                     result["pe"] = fval(f[39])
                     result["turnover"] = fval(f[38])
                     result["currency"] = "CNY"
                 elif market == "hk":
-                    result["pe"] = fval(f[47]) if len(f) > 47 else 0
-                    result["turnover"] = fval(f[39]) if len(f) > 39 else 0
+                    result["pe"] = fval(f[39]) if len(f) > 39 else 0
+                    result["turnover"] = None  # 腾讯港股接口无换手率字段，勿用 0 冒充
+                    result["amount"] = fval(f[37]) if len(f) > 37 else 0
                     result["currency"] = "HKD"
                 else:
                     result["pe"] = fval(f[39]) if len(f) > 39 else 0
                     result["turnover"] = fval(f[38]) if len(f) > 38 else 0
+                    result["amount"] = fval(f[37]) if len(f) > 37 else 0
                     result["currency"] = "USD"
                 return result
             last_err = "返回数据为空"
@@ -209,41 +213,123 @@ def fetch_quote(code, silent=False, max_retries=3):
 
 
 
+def _kline_bars_ok(bars, min_bars=20, max_gap_days=30):
+    """过滤正价格坏点并拒绝断档序列（例如腾讯美股裸代码只回 2011 与今日两根）。"""
+    clean = []
+    last_d = None
+    for b in bars or []:
+        try:
+            d = str(b["date"])[:10]
+            o, c, h, l = float(b["open"]), float(b["close"]), float(b["high"]), float(b["low"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if min(o, c, h, l) <= 0 or h < max(o, c, l) or l > min(o, c, h):
+            continue
+        if last_d is not None and d <= last_d:
+            continue
+        clean.append({"date": d, "open": o, "close": c, "high": h, "low": l,
+                      "vol": float(b.get("vol", 0) or 0)})
+        last_d = d
+    if len(clean) < min_bars:
+        return False
+    from datetime import date
+    dts = [date.fromisoformat(x["date"]) for x in clean]
+    for i in range(1, len(dts)):
+        if (dts[i] - dts[i - 1]).days > max_gap_days:
+            return False
+    return True
+
+
+def _fetch_tc_kline_raw(tc, days):
+    url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={tc},day,,,{max(days, 120)},qfq"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"})
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+        raw = r.read().decode("utf-8", errors="replace")
+    raw = raw[raw.index("=") + 1:] if "=" in raw else raw
+    data = json.loads(raw)
+    sd = (data.get("data") or {}).get(tc) or {}
+    arr = sd.get("qfqday") or sd.get("day") or []
+    return [{"date": i[0], "open": float(i[1]), "close": float(i[2]),
+             "high": float(i[3]), "low": float(i[4]), "vol": float(i[5])}
+            for i in arr if len(i) >= 6]
+
+
+def _fetch_sina_us_kline(base, days):
+    u = str(base).lower()
+    url = (f"https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/"
+           f"var%20{u}=/US_MinKService.getDailyK?symbol={u}")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn/"})
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
+        txt = r.read().decode("utf-8", errors="replace")
+    import re as _re
+    m = _re.search(r"\(\s*(\[.*\])\s*\)", txt, _re.S)
+    if not m:
+        return []
+    arr = json.loads(m.group(1))
+    return [{"date": r["d"], "open": float(r["o"]), "close": float(r["c"]),
+             "high": float(r["h"]), "low": float(r["l"]), "vol": float(r.get("v") or 0)}
+            for r in arr if isinstance(r, dict) and "d" in r and "c" in r][-days:]
+
+
 def fetch_kline(code, days=120, silent=False):
-    """历史K线（前复权）- 腾讯财经（多市场）+ 东方财富（全球市场）"""
+    """历史K线（前复权）- 腾讯财经 + 美股新浪兜底；拒绝 <20 根或断档垃圾 K 线"""
     prefix, norm, market = _detect(code)
-    # v6.1: 全球市场委托东方财富数据源
     if prefix == "em":
         gm = _global_module()
         if gm is None:
             return []
         return gm.fetch_global_kline(norm, days)
-    if market == "cn":
-        tc = f"{prefix}{norm}"
-    else:
-        kp = {"hk": "hk", "us": "us"}.get(market, prefix)
-        tc = f"{kp}{norm}"
     if not silent:
         print(f"  \u23f3 获取 {code} K线...", end="", flush=True, file=sys.stderr)
-    try:
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={tc},day,,,{days},qfq"
-        req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
-            raw = r.read().decode("utf-8", errors="replace")
-        if not silent:
-            print(" \u2714", file=sys.stderr)
-        raw = raw[raw.index("=")+1:] if "=" in raw else raw
-        data = json.loads(raw)
-        sd = data.get("data", {}).get(tc, {})
-        for k in ("qfqday", "day"):
-            if k in sd:
-                return [{"date": i[0], "open": float(i[1]), "close": float(i[2]),
-                    "high": float(i[3]), "low": float(i[4]), "vol": float(i[5])}
-                    for i in sd[k][-days:] if len(i) >= 6]
-    except (urllib.error.URLError, json.JSONDecodeError, KeyError, Exception) as e:
-        if not silent:
-            print(f" \u26a0 K线获取失败 ({type(e).__name__})", file=sys.stderr)
-        return []
+
+    candidates = []
+    if market == "cn":
+        candidates = [f"{prefix}{norm}"]
+    elif market == "hk":
+        candidates = ["hk" + (norm.zfill(5) if norm.isdigit() else norm)]
+    elif market == "us":
+        base = str(norm).upper()
+        for suf in (".US", ".OQ", ".N"):
+            if base.endswith(suf):
+                base = base[:-len(suf)]
+                break
+        try:
+            q = fetch_quote(code, silent=True, max_retries=1)
+            qtc = (q or {}).get("tc_symbol", "") if isinstance(q, dict) else ""
+            if qtc.startswith("us") and "." in qtc:
+                candidates.append(qtc)
+        except Exception:
+            pass
+        candidates.extend([f"us{base}.OQ", f"us{base}.N"])
+        candidates = list(dict.fromkeys(candidates))
+    else:
+        kp = {"hk": "hk", "us": "us"}.get(market, prefix)
+        candidates = [f"{kp}{norm}"]
+
+    for tc in candidates:
+        try:
+            bars = _fetch_tc_kline_raw(tc, days)
+            if _kline_bars_ok(bars):
+                if not silent:
+                    print(" \u2714", file=sys.stderr)
+                return bars[-days:]
+        except Exception:
+            continue
+
+    if market == "us":
+        base = _detect(code)[1]
+        try:
+            bars = _fetch_sina_us_kline(base, days)
+            if _kline_bars_ok(bars):
+                if not silent:
+                    print(" \u2714 (新浪兜底)", file=sys.stderr)
+                return bars[-days:]
+        except Exception:
+            pass
+
+    if not silent:
+        print(" \u26a0 有效K线不足20根或断档", file=sys.stderr)
+    return []
 
 
 def fetch_quote_kline(code, silent=False, days=120):
@@ -638,16 +724,18 @@ def predict(code, silent=False, quick_mode=False):
     if prefix == "em" and q.get("market"):
         market = q["market"]
 
-    if kl:
+    kline_missing = (not kl) or len(kl) < 20
+    if not kline_missing:
         cl = [k["close"] for k in kl]
         hi = [k["high"] for k in kl]
         lo = [k["low"] for k in kl]
+        vl = [k["vol"] for k in kl]
     else:
         p = q["price"]
         cl = [p] * 30
         hi = [p] * 30
         lo = [p] * 30
-    vl = [k["vol"] for k in kl] if kl else [0]*30
+        vl = [0] * 30
 
     # 均线 - 只算终值, O(1)额外内存
     def _sma(d, p):
@@ -687,13 +775,21 @@ def predict(code, silent=False, quick_mode=False):
     mc = monte_carlo(cl, q["price"], seed=f"{norm}-{kl[-1]['date'] if kl else 'nodata'}")
     sc = score(q, t, mc, cl, market=market)
     sig, cf = signal(sc)
+    if kline_missing:
+        # K线缺失时 cl 是平盘占位序列，技术/蒙特卡洛结果不可作为方向信号
+        sig, cf = "数据不足", 0.0
 
     currency = q.get("currency", "CNY")
     symbol = CCY_SYMBOLS.get(currency, "¥")
 
-    sum_text = (f"{q['name']}({norm}) [{market.upper()}] 评分{sc['total']}/100 "
-        f"信号:{sig}({cf:.0%}) 现价{symbol}{q['price']:.2f} "
-        f"今日{q['chg_pct']:+.2f}% 均线:{sc['ma']} RSI:{t['rsi']:.0f}")
+    if kline_missing:
+        sum_text = (f"⚠️ K线历史缺失或不足20根：不出具方向评分与概率｜"
+                    f"{q['name']}({norm}) [{market.upper()}] 现价{symbol}{q['price']:.2f} "
+                    f"今日{q['chg_pct']:+.2f}%（内部评分为占位计算，无效）")
+    else:
+        sum_text = (f"{q['name']}({norm}) [{market.upper()}] 评分{sc['total']}/100 "
+            f"信号:{sig}({cf:.0%}) 现价{symbol}{q['price']:.2f} "
+            f"今日{q['chg_pct']:+.2f}% 均线:{sc['ma']} RSI:{t['rsi']:.0f}")
 
     return {
         "code": norm, "name": q["name"], "market": market,
@@ -701,6 +797,9 @@ def predict(code, silent=False, quick_mode=False):
         "currency": currency,
         "technical": t, "monte_carlo": mc, "score": sc,
         "signal": sig, "confidence": cf, "summary": sum_text,
+        "kline_missing": kline_missing,
+        "score_valid": not kline_missing,
+        "warnings": (["K线历史缺失或不足20根：技术指标与蒙特卡洛基于平盘占位序列计算，已标为数据不足，不出具评分与概率"] if kline_missing else []),
         # v9.6 标红限制2：JSON 消费方也能看到评分含义声明（评分≠盈利保证）
         "disclaimer": _SCORE_MEANING,
     }
@@ -722,8 +821,19 @@ def pp(r):
     print(f"\n{'='*60}")
     print(f"  \U0001f4c8 {r['name']}({r['code']}) [{market_label}] 涨跌预测 v7.4")
     print(f"{'='*60}")
-    print(f"  现价:{ccy}{p['price']:.2f}  涨跌:{p['chg_pct']:+.2f}%  PE:{p.get('pe',0):.1f}  换手:{p.get('turnover',0):.1f}%")
+    _to = p.get("turnover")
+    _to_txt = "N/A" if _to is None else f"{_to:.1f}%"
+    _pe = p.get("pe")
+    _pe_txt = "N/A" if (_pe is None or (_pe == 0 and r.get("market") in ("hk", "us"))) else f"{_pe:.1f}"
+    print(f"  现价:{ccy}{p['price']:.2f}  涨跌:{p['chg_pct']:+.2f}%  PE:{_pe_txt}  换手:{_to_txt}")
     print(f"  今开:{ccy}{p['open']:.2f}  最高:{ccy}{p['high']:.2f}  最低:{ccy}{p['low']:.2f}")
+    if r.get("kline_missing"):
+        print("  ⚠️ K线历史缺失或不足20根：技术指标、蒙特卡洛概率与综合评分均不展示，避免误导。")
+        print(f"\n  \U0001f3af 信号:{r['signal']} (置信度:{r['confidence']:.0%})")
+        print(f"  {r['summary']}")
+        print(f"  {_SCORE_MEANING}")
+        print(f"{'='*60}")
+        return
 
     print(f"\n  ── 技术指标 ──")
     print(f"  MA5:{t['ma5']} MA10:{t['ma10']} MA20:{t['ma20']} MA60:{t['ma60']}")
@@ -1077,12 +1187,14 @@ def main():
                 print(f"\u274c {r.get('code',code)}: {r['error']}")
                 if r.get("hint"): print(f"   \U0001f4a1 {r['hint']}")
             else:
-                m = r["monte_carlo"]["5d"] if "5d" in r.get("monte_carlo",{}) else {"up": 0.5}
+                m = r["monte_carlo"].get("5d")
                 market_tag = r.get("market", "").upper()
                 ccy = CCY_SYMBOLS.get(r.get("currency","CNY"),"\u00a5")
+                prob_txt = (f"5日上涨概率{m['up']:.0%}" if (m and not r.get("kline_missing")) else "5日上涨概率不可用(K线缺失或不足)")
+                score_txt = (f"\u8bc4\u5206{r['score']['total']:.0f}/100" if not r.get("kline_missing") else "评分不可用(K线不足20根)")
                 print(f"[{market_tag}] {r['name']}({r['code']}) {ccy}{r['price']['price']:.2f} "
-                      f"{r['signal']}({r['confidence']:.0%}) | 5\u65e5\u6da8{m['up']:.0%} | "
-                      f"\u8bc4\u5206{r['score']['total']:.0f}/100")
+                      f"{r['signal']}({r['confidence']:.0%}) | {prob_txt} | {score_txt}")
+                print(f"   {r.get('disclaimer', _SCORE_MEANING)}")
         else:
             pp(r)
     if timing:

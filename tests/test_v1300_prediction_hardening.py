@@ -157,7 +157,10 @@ class TestProbabilityIsDistributionBased(unittest.TestCase):
         prices = [100 + i * 0.5 + (i % 5) * 1.3 for i in range(120)]
         pred = predict_horizon(prices, horizon="1M", vol_20d=30.0)
         expected_sigma = 30.0 * math.sqrt(21 / 252.0)
-        self.assertAlmostEqual(pred.range_high, round(expected_sigma * Z_70, 2), places=2)
+        # v17.1：区间以预期收益 μ 为中心；半宽仍对应 70% 覆盖（Z_70），不再以 0 为中心。
+        half_width = (pred.range_high - pred.range_low) / 2
+        self.assertAlmostEqual(half_width, expected_sigma * Z_70, delta=0.02)
+        self.assertAlmostEqual((pred.range_high + pred.range_low) / 2, pred.expected_return, delta=0.02)
         # Φ 下 ±0.7σ 只有约 51% 覆盖，修复后必须逼近 70%。
         covered = 2 * (0.5 * (1 + math.erf(Z_70 / math.sqrt(2)))) - 1
         self.assertGreater(covered, 0.68)

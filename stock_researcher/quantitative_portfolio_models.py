@@ -12,7 +12,7 @@ Portfolio Construction Models
 """
 
 import math
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 from dataclasses import dataclass, field
 
 from stock_researcher.quantitative_alpha_models import Insight, InsightDirection

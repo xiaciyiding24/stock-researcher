@@ -442,38 +442,3 @@ class PortfolioAnalyzer:
             profile_match=profile_match, risk_metrics=risk_metrics,
             behavior=behavior, insights=insights,
         )
-
-
-def format_portfolio_report(ps: PortfolioSnapshot) -> str:
-    lines = [f"📋 持仓组合分析  |  {ps.client_id}  |  {ps.timestamp}",
-             "=" * 60,
-             f"  持仓数量: {ps.total_items} 项  总市值: {ps.total_value:,.0f}"]
-    lines.append("")
-    lines.append("  资产分配:")
-    for asset_type, value in ps.by_type.items():
-        lines.append(f"    {asset_type}: {value['weight_pct']}% ({value['count']}项, {value['value']:,.0f})")
-    conc = ps.concentration
-    if conc:
-        lines.extend(["", f"  集中度: HHI={conc['hhi']:.0f} [{conc['diversification']}]  Top1权重: {conc['top1_weight_pct']}%"])
-    risk = ps.risk_metrics or {}
-    labels = {
-        "annualized_volatility_pct": "年化波动率%",
-        "max_drawdown_pct": "最大回撤%", "beta": "Beta",
-    }
-    if risk:
-        lines.extend(["", f"  历史风险指标（{risk.get('observations', 0)}个快照）:"])
-        for key, label in labels.items():
-            value = risk.get(key)
-            lines.append(f"    {label}: {value if value is not None else '数据不足'}")
-    pm = ps.profile_match
-    if pm:
-        lines.extend(["", f"  画像匹配: {pm['match_score']}分"])
-        for key, gap in pm.get("gaps", {}).items():
-            if abs(gap) > 5:
-                lines.append(f"    {key}: 实际{pm['actual'].get(key, 0)}% vs 目标{pm['target'].get(key, 0)}% gap={gap:+.1f}%")
-        lines.append(f"  时长匹配: {pm.get('duration_match', '?')}")
-    if ps.insights:
-        lines.extend(["", "  可操作洞察:"])
-        lines.extend(f"    - {insight}" for insight in ps.insights)
-    lines.append("=" * 60)
-    return "\n".join(lines)

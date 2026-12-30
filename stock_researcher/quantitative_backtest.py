@@ -33,9 +33,8 @@ print(result.summary())
 ```
 """
 
-import math
 import logging
-from typing import Dict, List, Optional, Callable, Tuple
+from typing import Dict, List, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -199,27 +198,6 @@ class MACDStrategy(Strategy):
         return False
 
 
-class DualMAStrategy(Strategy):
-    """双均线策略"""
-
-    def __init__(self, fast: int = 5, slow: int = 20):
-        super().__init__("双均线策略")
-        self.fast = fast
-        self.slow = slow
-
-    def should_buy(self, data: Dict, index: int) -> bool:
-        ma_fast = data.get(f'ma{self.fast}', [])
-        ma_slow = data.get(f'ma{self.slow}', [])
-        if index >= 1 and index < len(ma_fast) and index < len(ma_slow):
-            return ma_fast[index] > ma_slow[index] and ma_fast[index - 1] <= ma_slow[index - 1]
-        return False
-
-    def should_sell(self, data: Dict, index: int) -> bool:
-        ma_fast = data.get(f'ma{self.fast}', [])
-        ma_slow = data.get(f'ma{self.slow}', [])
-        if index >= 1 and index < len(ma_fast) and index < len(ma_slow):
-            return ma_fast[index] < ma_slow[index] and ma_fast[index - 1] >= ma_slow[index - 1]
-        return False
 
 
 class Backtester:

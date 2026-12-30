@@ -19,7 +19,7 @@
     # PE: 15.2  | PE分位: 35.0(估算)  | 财务费用: 数据不可得
 """
 from __future__ import annotations
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 
 class DataQuality:

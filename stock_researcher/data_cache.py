@@ -221,16 +221,3 @@ def clear_all_cache() -> int:
             except OSError:
                 pass
     return count
-
-
-def cache_stats() -> dict:
-    """返回缓存统计信息"""
-    with _MEM_LOCK:
-        mem_size = len(_MEM_CACHE)
-    disk_size = sum(1 for _ in _DISK_CACHE_DIR.glob("*.json"))
-    return {
-        "memory_entries": mem_size,
-        "memory_max": _MEM_MAX_SIZE,
-        "disk_entries": disk_size,
-        "disk_dir": str(_DISK_CACHE_DIR),
-    }

@@ -11,7 +11,7 @@ Risk Models - Risk Management Module
 - TargetProfitRiskModel: 止盈风险管理
 """
 
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -383,79 +383,3 @@ def create_risk_model(model_type: str, **kwargs) -> RiskModel:
 # ============================================================
 # v3.1.0 增量 — Cornish-Fisher VaR / Expected Shortfall
 # ============================================================
-
-def _norm_ppf(p: float) -> float:
-    """标准正态分布逆 CDF（分位数函数）。
-
-    Acklam 有理近似（无 scipy 环境的标准库实现），最大误差约 1e-9。
-    参考: P. J. Acklam, "An algorithm for computing the inverse normal
-    cumulative distribution function".
-    """
-    import math
-    if p <= 0:
-        return -float('inf')
-    if p >= 1:
-        return float('inf')
-    a = [-3.969683028665376e+01, 2.209460984245205e+02,
-         -2.759285104469687e+02, 1.383577518672690e+02,
-         -3.066479806614716e+01, 2.506628277459239e+00]
-    b = [-5.447609879822406e+01, 1.615858368580409e+02,
-         -1.556989798598866e+02, 6.680131188771972e+01,
-         -1.328068155288572e+01]
-    c = [-7.784894002430293e-03, -3.223964580411365e-01,
-         -2.400758277161838e+00, -2.549732539343734e+00,
-         4.374664141464968e+00, 2.938163982698783e+00]
-    d = [7.784695709041462e-03, 3.224671290700398e-01,
-         2.445134137142996e+00, 3.754408661907416e+00]
-    p_low, p_high = 0.02425, 1 - 0.02425
-    if p < p_low:
-        q = math.sqrt(-2 * math.log(p))
-        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
-               ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
-    if p > p_high:
-        q = math.sqrt(-2 * math.log(1 - p))
-        return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
-                ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
-    q = p - 0.5
-    r = q * q
-    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
-           (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
-
-
-def cornish_fisher_var(returns, alpha=0.05):
-    """Cornish-Fisher 修正 VaR / Expected Shortfall — 考虑偏度/峰态。
-
-    收益分布用 Cornish-Fisher 展开修正左尾分位数：
-        z_cf = z + (z²-1)·S/6 + (z³-3z)·K/24 - (2z³-5z)·S²/36
-    其中 z = Φ⁻¹(alpha)（由 alpha 计算，支持任意显著性水平）。
-
-    符号约定：var 与 es 均为**正数损失**（如 var=0.03 表示 3% 损失）。
-
-    Returns:
-        dict: var, es, skew, kurt, z_cf, method
-    """
-    import numpy as _np
-    r = _np.array(returns, dtype=float)
-    r = r[~_np.isnan(r)]
-    if len(r) < 30:
-        return {'var': None, 'es': None,
-                'method': 'cornish-fisher', 'error': '样本不足'}
-    mu = float(_np.mean(r))
-    sd = float(_np.std(r))
-    sk = float(_np.mean(((r - mu) / sd) ** 3)) if sd > 0 else 0
-    ku = float(_np.mean(((r - mu) / sd) ** 4) - 3) if sd > 0 else 0
-    # 左尾分位数由 alpha 计算（修复：不再硬编码 5%）
-    z = _norm_ppf(alpha)
-    z_cf = (z + (z ** 2 - 1) * sk / 6.0 + (z ** 3 - 3 * z) * ku / 24.0
-            - (2 * z ** 3 - 5 * z) * (sk ** 2) / 36.0)
-    # 统一为正数损失：mu + sd*z_cf 是收益分位数（通常为负），取负得损失
-    var = -(mu + sd * z_cf)
-    es = float(-_np.mean(_np.sort(r)[:max(1, int(len(r) * alpha))]))
-    return {
-        'var': round(float(var), 4),
-        'es': round(es, 4),
-        'skew': round(sk, 4),
-        'kurt': round(ku, 4),
-        'z_cf': round(z_cf, 4),
-        'method': 'cornish-fisher',
-    }

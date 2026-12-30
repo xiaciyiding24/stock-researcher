@@ -27,7 +27,7 @@ from datetime import datetime
 
 # 尝试导入crawl_utils
 try:
-    from crawl_utils import safe_request, detect_encoding
+    from crawl_utils import safe_request
     HAS_CRAWL_UTILS = True
 except ImportError:
     HAS_CRAWL_UTILS = False

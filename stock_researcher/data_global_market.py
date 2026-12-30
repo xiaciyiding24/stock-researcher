@@ -40,7 +40,7 @@ import urllib.request
 import urllib.error
 from typing import Dict, List, Optional
 
-from stock_researcher.data_errors import create_ssl_context, make_headers, safe_float
+from stock_researcher.data_errors import create_ssl_context, is_retryable_error, make_headers, safe_float
 
 
 # ── 全球市场配置 ──────────────────────────────
@@ -208,7 +208,7 @@ class EastMoneyClient:
         return host
 
     def _get_json(self, url: str, retries: int = None) -> dict:
-        """带节流+重试的 GET JSON 请求，失败返回 {}"""
+        """带节流+重试的 GET JSON 请求，失败返回 {}（不可重试错误立即返回）"""
         if retries is None:
             retries = self.RETRIES
         last_err = None
@@ -222,6 +222,8 @@ class EastMoneyClient:
                     return json.loads(r.read().decode("utf-8", errors="replace"))
             except Exception as e:
                 last_err = e
+                if not is_retryable_error(e):
+                    break
                 if attempt < retries - 1:
                     time.sleep(2 ** attempt)  # 1s, 2s, 4s
         return {"_error": str(last_err)}

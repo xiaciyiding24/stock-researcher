@@ -191,25 +191,30 @@ def _row_from_report(symbol: str, report: Any) -> "BatchRow":
     asset = data.get("asset_analysis") or {}
     quality = data.get("data_quality") or {}
     forecast_1m = _forecast_row(data, "1M")
+    q_status = str(quality.get("status") or "")
+    abstain = bool(forecast_1m.get("abstain"))
+    insufficient = q_status == "insufficient"
     return BatchRow(
         symbol=str(data.get("symbol") or symbol),
+        status="insufficient" if insufficient else "ok",
         name=str(data.get("name") or ""),
         asset_type=str(data.get("asset_type") or ""),
         price=safe_float(asset.get("price"), None),
-        score=safe_float(data.get("score"), None),
-        direction=str(data.get("direction") or ""),
+        score=None if insufficient else safe_float(data.get("score"), None),
+        direction="" if insufficient else str(data.get("direction") or ""),
         confidence=safe_float(data.get("confidence"), None),
-        quality_status=str(quality.get("status") or ""),
+        quality_status=q_status,
         quality_score=safe_float(quality.get("score"), None),
         freshness=str(quality.get("freshness") or ""),
-        probability_up_1m=forecast_1m.get("probability_up"),
-        probability_down_1m=forecast_1m.get("probability_down"),
-        probability_flat_1m=forecast_1m.get("probability_flat"),
-        median_return_1m=forecast_1m.get("median_return_pct"),
+        probability_up_1m=None if abstain else forecast_1m.get("probability_up"),
+        probability_down_1m=None if abstain else forecast_1m.get("probability_down"),
+        probability_flat_1m=None if abstain else forecast_1m.get("probability_flat"),
+        median_return_1m=None if abstain else forecast_1m.get("median_return_pct"),
         skill_1m=forecast_1m.get("skill_score"),
         stability_1m=forecast_1m.get("stability_score"),
-        abstain_1m=forecast_1m.get("abstain"),
+        abstain_1m=abstain,
         run_id=str(data.get("run_id") or ""),
+        error=("数据质量不足（insufficient）：历史/行情数据缺失或不足，未纳入成功统计" if insufficient else ""),
     )
 
 
@@ -295,6 +300,7 @@ def _summarize(rows: Sequence[BatchRow], min_quality: str) -> Dict[str, Any]:
         "total": len(rows),
         "ok": len(ok),
         "failed": len(failed),
+        "insufficient": sum(1 for r in rows if r.status == "insufficient"),
         "direction_counts": directions,
         "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
         "avg_confidence": round(sum(confs) / len(confs), 4) if confs else None,
@@ -335,13 +341,16 @@ class BatchResult:
 
     @property
     def gate_passed(self) -> bool:
-        return all(meets_quality(r.quality_status, self.min_quality)
-                   for r in self.ok_rows)
+        return (bool(self.ok_rows)
+                and not any(r.status == "insufficient" for r in self.rows)
+                and all(meets_quality(r.quality_status, self.min_quality)
+                        for r in self.ok_rows))
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "generated_at": self.generated_at,
             "min_quality": self.min_quality or "any",
+            "gate_passed": self.gate_passed,
             "summary": dict(self.summary),
             "rows": [r.to_dict() for r in self.rows],
             "disclaimer": self.disclaimer,
@@ -355,8 +364,9 @@ class BatchResult:
         s = self.summary or {}
         lines: List[str] = ["# 批量研究简报", ""]
         lines.append(f"- 生成时间：{self.generated_at}")
+        ins_count = sum(1 for r in self.rows if r.status == "insufficient")
         lines.append(f"- 标的数：{len(self.rows)}（成功 {s.get('ok', 0)} / "
-                     f"失败 {s.get('failed', 0)}）")
+                     f"失败 {s.get('failed', 0) - ins_count} / 数据不足 {ins_count}）")
         if s.get("avg_score") is not None:
             conf = s.get("avg_confidence")
             conf_text = f"{conf:.0%}" if conf is not None else "—"
@@ -370,7 +380,8 @@ class BatchResult:
         lines.append("|---|---|---|---:|---|---:|---|---:|---:|---|")
         for idx, row in enumerate(self.rows, 1):
             if not row.ok:
-                lines.append(f"| {idx} | {row.symbol} | — | — | — | — | — | — | — | 失败 |")
+                label = "数据不足" if row.status == "insufficient" else "失败"
+                lines.append(f"| {idx} | {row.symbol} | — | — | — | — | — | — | — | {label} |")
                 continue
             score = f"{row.score:+.1f}" if row.score is not None else "—"
             conf = f"{row.confidence:.0%}" if row.confidence is not None else "—"
@@ -430,7 +441,8 @@ class BatchResult:
         if self.failed_rows:
             lines.append("## 失败项")
             for row in self.failed_rows:
-                lines.append(f"- {row.symbol}：{row.error or '未知错误'}")
+                tag = "[数据不足] " if row.status == "insufficient" else "[失败] "
+                lines.append(f"- {row.symbol}：{tag}{row.error or '未知错误'}")
             lines.append("")
         lines.append("---")
         lines.append("## 免责声明")

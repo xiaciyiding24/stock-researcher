@@ -19,8 +19,7 @@ from dataclasses import dataclass
 from stock_researcher.core import (TechnicalAnalyzer, TechnicalIndicators, ValuationAnalyzer,
                                    ValuationMetrics, ThreeDimensionPredictionEngine, ThreeDimensionPrediction)
 from stock_researcher.agents import (BuffettAnalyzer, BuffettAnalysis, GrahamAnalyzer, GrahamAnalysis,
-                                     LynchAnalyzer, LynchAnalysis, TechnicalAgent, TechnicalAgentResult,
-                                     SentimentAnalyzer, SentimentResult)
+                                     LynchAnalyzer, LynchAnalysis, TechnicalAgent, SentimentAnalyzer, SentimentResult)
 
 from stock_researcher.data_market import MarketData
 from stock_researcher.data_fundamental import FundamentalData

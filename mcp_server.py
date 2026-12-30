@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-stock-researcher MCP Server v11.0 kernel + v16 capability layer (27 tools)
+stock-researcher MCP Server v11.0 kernel + v17.2 capability layer (29 tools)
 ===================================
 
 v16.0：research_brief 默认启用案例预测，并支持 regime / track / client_id；
@@ -9,6 +9,10 @@ v16.0：research_brief 默认启用案例预测，并支持 regime / track / cli
 
 🆕 v15.0 新增 1 工具（26 → 27）：
   - research_portfolio     组合级研究（多持仓加权聚合/集中度/风险标记）
+
+🆕 v17.2 新增 2 工具（27 → 29）：
+  - publish_research_share 发布行情、观点、预测与证据链分享
+  - manage_research_share  分享查询/更新/撤回/可见性/授权/审计
 
 🆕 v14.0 新增 2 工具（24 → 26）：
   - research_batch         多标的批量研究 + 对比表 + 数据质量门槛
@@ -80,10 +84,10 @@ v16.0：research_brief 默认启用案例预测，并支持 regime / track / cli
 from __future__ import annotations
 
 import sys
-import os
 import json
 import logging
 import asyncio
+import inspect
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -97,15 +101,19 @@ sys.path.insert(0, str(SCRIPT_DIR))
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("stock_researcher_mcp")
 
-# MCP SDK 导入
+# MCP SDK 导入：兼容 mcp 1.x 的 FastMCP 与 mcp 2.x 的 MCPServer
 try:
     from mcp.server.fastmcp import FastMCP
     HAS_MCP = True
-except ImportError as e:
-    log.error(f"MCP SDK 不可用: {e}")
-    log.error("请运行: pip install mcp")
-    HAS_MCP = False
-    sys.exit(1)
+except ImportError:
+    try:
+        from mcp.server.mcpserver import MCPServer as FastMCP
+        HAS_MCP = True
+    except ImportError as e:
+        log.error(f"MCP SDK 不可用: {e}")
+        log.error("请运行: pip install 'mcp>=1.0.0,<2' 或使用兼容的 mcp 2.x")
+        HAS_MCP = False
+        sys.exit(1)
 
 # 加载 stock_researcher 各模块（延迟加载，避免循环依赖）
 def _safe_import(module_name: str, items: list):
@@ -157,6 +165,10 @@ research_portfolio_module = _safe_import("stock_researcher.research_portfolio", 
     "PortfolioResearcher", "parse_holdings", "research_portfolio_many",
     "holdings_from_file",
 ])
+research_sharing_module = _safe_import("stock_researcher.research_sharing", [
+    "ShareStore", "ShareError", "ShareValidationError", "ShareNotFoundError",
+    "SharePermissionError", "ShareConflictError", "share_to_markdown",
+])
 constants = _safe_import("stock_researcher.constants", [
     "VERSION", "MARKET_CN", "MARKET_HK", "MARKET_US",
     "DISCLAIMER", "DOMESTIC_DIRECT_REQUIRED", "SCORE_MEANING",
@@ -164,7 +176,7 @@ constants = _safe_import("stock_researcher.constants", [
 
 server = FastMCP("stock-researcher")
 
-VERSION = "17.0.0"
+VERSION = "17.2.1"
 
 def _bounded_json(obj: Dict[str, Any], limit: int = 8000) -> str:
     """输出可解析且不超过 limit 的 JSON。
@@ -1703,6 +1715,164 @@ async def diff_research_reports(old_json: str = "", new_json: str = "",
                           ensure_ascii=False)
 
 
+async def _share_payload_from_inputs(report_json: str, report_path: str) -> Dict[str, Any]:
+    has_json = bool(str(report_json or "").strip())
+    has_path = bool(str(report_path or "").strip())
+    if has_json == has_path:
+        raise ShareValidationError("report_json 与 report_path 必须且只能提供一个")
+    if has_path:
+        text = await asyncio.to_thread(Path(report_path).expanduser().read_text, encoding="utf-8")
+    else:
+        text = report_json
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ShareValidationError(f"分享内容不是有效 JSON：{exc.msg}") from exc
+    if not isinstance(payload, dict):
+        raise ShareValidationError("分享内容 JSON 顶层必须是对象")
+    return payload
+
+
+def _share_error_json(exc: Exception) -> str:
+    code = getattr(exc, "code", "share_error")
+    return json.dumps({"status": "error", "code": code, "error": str(exc)[:500]},
+                      ensure_ascii=False)
+
+
+@server.tool()
+async def publish_research_share(
+    report_json: str = "", report_path: str = "",
+    title: str = "", summary: str = "",
+    visibility: str = "private", actor_id: str = "",
+    store_path: str = "",
+) -> str:
+    """把研究简报发布为分享，统一包含行情、观点、预测、证据与免责声明。
+
+    Args:
+        report_json: ResearchReport JSON 文本；与 report_path 二选一
+        report_path: 研究简报 JSON 文件路径；与 report_json 二选一
+        title: 可选分享标题
+        summary: 可选分享摘要
+        visibility: private/unlisted/public；默认 private
+        actor_id: 本地声明式所有者身份，不替代真实账号认证
+        store_path: 分享库路径；默认 ~/.stock-researcher/shares.json
+    """
+    Store = research_sharing_module.get("ShareStore")
+    ValidationError = research_sharing_module.get("ShareValidationError")
+    if Store is None or ValidationError is None:
+        return _module_error("research_sharing")
+    try:
+        payload = await _share_payload_from_inputs(report_json, report_path)
+        if title.strip():
+            payload["title"] = title.strip()
+        if summary.strip():
+            payload["summary"] = summary.strip()
+        store = Store(store_path or None)
+        record = await asyncio.to_thread(store.create, payload, actor_id=actor_id,
+                                         visibility=visibility or "private")
+        record = await asyncio.to_thread(store.publish, record["share_id"], actor_id=actor_id)
+        return _bounded_json({
+            "status": "ok", "share_id": record["share_id"],
+            "title": record["title"], "asset": record["asset"],
+            "visibility": record["visibility"], "share_status": record["status"],
+            "version": record["version"], "published_at": record["published_at"],
+            "content_types": record["content_types"],
+            "permission_model": "local_declarative_identity_not_authentication",
+        }, 4000)
+    except Exception as exc:
+        return _share_error_json(exc)
+
+
+@server.tool()
+async def manage_research_share(
+    action: str = "get", share_id: str = "", actor_id: str = "",
+    report_json: str = "", report_path: str = "",
+    title: str = "", visibility: str = "", user_id: str = "", role: str = "",
+    expected_version: Optional[int] = None, version: Optional[int] = None,
+    store_path: str = "", output_format: str = "json", limit: int = 100,
+) -> str:
+    """管理分享：get/list/update/withdraw/visibility/grant/revoke/delete/audit。
+
+    Args:
+        action: get/list/update/withdraw/visibility/grant/revoke/delete/audit
+        share_id: 分享 ID（list 可空）
+        actor_id: 本地声明式身份
+        report_json/report_path: update 的新简报，二选一
+        title: update 的可选新标题
+        visibility: visibility 操作的新可见性 private/unlisted/public
+        user_id: grant/revoke 的目标用户
+        role: grant 的角色 editor/viewer
+        expected_version: 乐观锁版本号，避免覆盖他人更新
+        version: get 的历史版本，仅 owner/editor 可用
+        store_path: 分享库路径
+        output_format: get 支持 json/markdown
+        limit: list/audit 返回条数
+    """
+    Store = research_sharing_module.get("ShareStore")
+    Render = research_sharing_module.get("share_to_markdown")
+    ValidationError = research_sharing_module.get("ShareValidationError")
+    if Store is None or Render is None or ValidationError is None:
+        return _module_error("research_sharing")
+    try:
+        store = Store(store_path or None)
+        if action == "get":
+            if not share_id:
+                raise ShareValidationError("get 需要 share_id")
+            record = await asyncio.to_thread(store.get, share_id, actor_id=actor_id, version=version)
+            if str(output_format).lower() == "markdown":
+                return _clip_text(Render(record))
+            return _bounded_json(record, 20000)
+        if action == "list":
+            rows = await asyncio.to_thread(store.list, actor_id=actor_id,
+                                           visibility=visibility, limit=limit)
+            return _bounded_json({"status": "ok", "shares": rows}, 20000)
+        if action == "update":
+            if not share_id:
+                raise ShareValidationError("update 需要 share_id")
+            payload = await _share_payload_from_inputs(report_json, report_path)
+            if title.strip():
+                payload["title"] = title.strip()
+            record = await asyncio.to_thread(store.update, share_id, payload,
+                                             actor_id=actor_id, expected_version=expected_version)
+            return _bounded_json(record, 20000)
+        if action == "withdraw":
+            if not share_id:
+                raise ShareValidationError("withdraw 需要 share_id")
+            record = await asyncio.to_thread(store.withdraw, share_id, actor_id=actor_id,
+                                             expected_version=expected_version)
+            return _bounded_json(record, 20000)
+        if action == "visibility":
+            if not share_id or not visibility:
+                raise ShareValidationError("visibility 需要 share_id 和 visibility")
+            record = await asyncio.to_thread(store.set_visibility, share_id, visibility,
+                                             actor_id=actor_id, expected_version=expected_version)
+            return _bounded_json(record, 20000)
+        if action == "grant":
+            if not share_id or not user_id or not role:
+                raise ShareValidationError("grant 需要 share_id、user_id 和 role")
+            record = await asyncio.to_thread(store.grant, share_id, user_id, role,
+                                             actor_id=actor_id, expected_version=expected_version)
+            return _bounded_json(record, 20000)
+        if action == "revoke":
+            if not share_id or not user_id:
+                raise ShareValidationError("revoke 需要 share_id 和 user_id")
+            record = await asyncio.to_thread(store.revoke, share_id, user_id,
+                                             actor_id=actor_id, expected_version=expected_version)
+            return _bounded_json(record, 20000)
+        if action == "delete":
+            if not share_id:
+                raise ShareValidationError("delete 需要 share_id")
+            record = await asyncio.to_thread(store.delete, share_id, actor_id=actor_id,
+                                             expected_version=expected_version)
+            return _bounded_json(record, 2000)
+        if action == "audit":
+            events = await asyncio.to_thread(store.audit, share_id or "", actor_id=actor_id, limit=limit)
+            return _bounded_json({"status": "ok", "events": events}, 20000)
+        raise ShareValidationError(f"不支持的分享操作：{action}")
+    except Exception as exc:
+        return _share_error_json(exc)
+
+
 @server.tool()
 async def get_skill_status() -> str:
     """v15 获取 stock-researcher 技能状态（版本/能力/数据源/AI引擎）。"""
@@ -1747,6 +1917,12 @@ async def get_skill_status() -> str:
             "研究闭环: research_batch 批量对比 + diff_research_reports 报告差异",
             "MCP 工具: 26 → 27 (research_portfolio)",
         ],
+        "v17_2_changelog": [
+            "统一股票/基金/期货资产画像、预测时间范围、90%区间口径与置信度解释",
+            "基金净值时效与费率/集中度/经理约束；期货合约到期预测弃权",
+            "新增分享发布与管理：行情/观点/预测/证据、版本历史、private/unlisted/public、owner/editor/viewer",
+            "MCP 工具: 27 → 29 (publish_research_share + manage_research_share)",
+        ],
     }
 
     # 数据源状态
@@ -1773,7 +1949,10 @@ async def get_skill_status() -> str:
     # 工具清单按 FastMCP 的真实注册结果反查，不写死名单：
     # 写死的版本一旦加工具就漏改，客户端照单调用会拿到 "tool not found"。
     try:
-        registered = sorted(str(t.name) for t in await server.list_tools())
+        if inspect.iscoroutinefunction(server.list_tools):
+            registered = sorted(str(t.name) for t in await server.list_tools())
+        else:
+            registered = sorted(str(t.name) for t in server.list_tools())
         output["mcp_tools"] = registered
         output["total_tools"] = len(registered)
     except Exception as exc:

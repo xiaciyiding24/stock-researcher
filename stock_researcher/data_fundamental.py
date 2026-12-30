@@ -6,10 +6,8 @@ Fundamental Data Fetching
 东方财富财务API（F10 主要指标 + push2 快照兜底）
 """
 
-import re
-import time
 import json
-from typing import Dict, List, Optional, Tuple
+from typing import Dict
 
 try:
     from crawl_utils import safe_request

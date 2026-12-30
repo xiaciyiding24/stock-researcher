@@ -143,40 +143,12 @@ def ak_macro(indicator: str) -> dict:
 # 港美股财务（补 financial_statements 的沪深-only 缺口）
 # ============================================================
 
-def ak_financial_indicators(code: str, market: str = "cn") -> dict:
-    """财务指标（A股/港股/美股均可尝试）。
-    A股: stock_financial_abstract（东财）
-    港股: stock_financial_hk_analysis_indicator_em
-    美股: stock_financial_analysis_indicator_em
-    """
-    if market == "hk":
-        records = _df_to_records(_safe_call("stock_financial_hk_analysis_indicator_em", symbol=code))
-    elif market == "us":
-        records = _df_to_records(_safe_call("stock_financial_analysis_indicator_em", symbol=code))
-    else:
-        records = _df_to_records(_safe_call("stock_financial_abstract", symbol=code))
-    if not records:
-        return {}
-    latest = records[-1]
-    return {
-        "roe": latest.get("净资产收益率") or latest.get("ROE"),
-        "eps": latest.get("每股收益") or latest.get("EPS"),
-        "revenue": latest.get("营业总收入") or latest.get("营业收入"),
-        "net_profit": latest.get("净利润") or latest.get("归母净利润"),
-        "report_date": latest.get("报告期") or latest.get("日期") or "",
-        "source": "akshare",
-        "data_quality": "actual",
-    }
 
 
 # ============================================================
 # ETF 成分
 # ============================================================
 
-def ak_etf_components(etf_code: str) -> list:
-    """ETF 成分股（akshare fund_etf_fund_info_em）。"""
-    records = _df_to_records(_safe_call("fund_etf_fund_info_em", fund=etf_code))
-    return records or []
 
 
 def self_check() -> dict:

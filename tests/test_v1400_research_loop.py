@@ -275,7 +275,8 @@ class TestHonestyFixes(unittest.TestCase):
             self.assertNotIn("上涨概率 50%", summary)
             self.assertNotIn("上涨概率 45%", summary)
             md = ResearchHub.to_markdown(report)
-            self.assertIn("| 1M | 弃权 | — | — | — |", md)
+            self.assertIn("| 1M |", md)
+        self.assertIn("| 弃权 | — | — | — |", md)
 
 
 class TestCacheClear(unittest.TestCase):

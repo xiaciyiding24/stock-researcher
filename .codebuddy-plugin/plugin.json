@@ -2,8 +2,8 @@
   "name": "stock-researcher",
   "expertType": "agent",
   "agentName": "stock-researcher",
-  "version": "17.0.0",
-  "description": "Global investment research toolkit v17.0: quantitative analysis and probabilistic case-based forecasting for A-shares, Hong Kong and US stocks, funds, ETFs, indices, futures, gold and bonds across 12 global markets. Multi-source data with automatic failover and source/freshness labels, empirical probability forecasts with out-of-sample Brier calibration, batch research, report diffing, portfolio research with HHI concentration, auditable evidence chains, Word/PPT/PDF export, an MCP server with 27 tools, and two-way sync with 12 knowledge-base adapters. Pure-stdlib core with zero dependencies.",
+  "version": "17.2.1",
+  "description": "Global investment research toolkit v17.2.1: quantitative analysis and probabilistic case-based forecasting for A-shares, Hong Kong and US stocks, funds, ETFs, indices, futures, gold and bonds across 12 global markets. Multi-source data with automatic failover and source/freshness labels, unified forecast time ranges and confidence explanations, managed sharing with version history and local role/visibility controls, batch research, report diffing, portfolio research with HHI concentration, auditable evidence chains, Word/PPT/PDF export, an MCP server with 29 tools, and two-way sync with 12 knowledge-base adapters. Pure-stdlib core with zero dependencies.",
   "author": {
     "name": "skill-of-me",
     "email": "you@example.com"
@@ -32,7 +32,7 @@
   },
   "displayDescription": {
     "en": "12 global markets in one skill: multi-source data, probabilistic forecasts, batch research & report diff, portfolio research, evidence-chained briefs exportable to Word/PPT/PDF, zero-dependency core.",
-    "zh": "12 个全球市场投研：多源数据 + 概率预测 + 批量对比与简报差异 + 组合研究，可导出 Word/PPT/PDF，核心零依赖。"
+    "zh": "12 个全球市场：多源数据、概率预测、批量对比、组合诊断，可导出 Word/PPT/PDF 报告。"
   },
   "avatar": "avatars/expert.png",
   "categoryId": "08-FinanceInvestment",

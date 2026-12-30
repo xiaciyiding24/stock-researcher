@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -26,6 +27,7 @@ from stock_researcher.research_case_forecasting import (
 )
 from stock_researcher.research_analysis import build_scenarios
 from stock_researcher.research_contracts import ForecastDistribution, MarketQuote, PriceSeries
+from stock_researcher import research_data
 from stock_researcher.research_data import (
     CollectedData, LiveDataProvider, assess_freshness, merge_price_series,
     normalize_quote_data, validate_quote,
@@ -161,20 +163,68 @@ class TestDataIntegrity(unittest.TestCase):
         self.assertIn("_data_integrity", quote.raw)
 
     def test_provider_preserves_source_observation_and_validation(self):
+        observed = datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0)
+
         class Router:
             def query_with_validation(self, market, category, **kwargs):
                 return SimpleNamespace(
-                    success=True, source="a,b", data={"price": 100, "timestamp": "2026-12-22T15:00:00+08:00"},
+                    success=True, source="a,b", data={"price": 100, "timestamp": observed.isoformat()},
                     fetched_at=0.0, confidence=0.92, validated=True, source_count=2,
                     source_observations=[{"source": "a", "parsed_value": 100}], conflicts=[],
                 )
 
-        provider = LiveDataProvider(router=Router(), cache_ttl=0)
-        quote = provider.get_quote("600519")
+        class NoNetwork:
+            @staticmethod
+            def quote(*args, **kwargs):
+                raise AssertionError("离线模式不应触发网络行情回退")
+
+        provider = LiveDataProvider(router=Router(), cache_ttl=0, use_network=False)
+        with mock.patch.object(research_data.EastmoneyClient, "quote", side_effect=NoNetwork.quote):
+            quote = provider.get_quote("600519")
         self.assertTrue(quote.validated)
         self.assertEqual(quote.source_count, 2)
-        self.assertTrue(quote.timestamp.startswith("2026-12-22"))
+        self.assertEqual(quote.timestamp, observed.isoformat())
+        self.assertEqual(quote.freshness, "realtime")
         self.assertEqual(quote.source_observations[0]["source"], "a")
+
+    def test_stale_observation_survives_failed_fallbacks(self):
+        class Router:
+            def query_with_validation(self, market, category, **kwargs):
+                return SimpleNamespace(
+                    success=True, source="a", data={"price": 100, "timestamp": "2020-01-02T15:00:00+08:00"},
+                    fetched_at=0.0, confidence=0.9, validated=True, source_count=1,
+                    source_observations=[], conflicts=[],
+                )
+
+        provider = LiveDataProvider(router=Router(), cache_ttl=0, use_network=True)
+        with mock.patch.object(research_data.EastmoneyClient, "quote", return_value=None), \
+                mock.patch.object(LiveDataProvider, "_marketdata_quote", return_value=None), \
+                mock.patch.object(LiveDataProvider, "_yfinance_quote", return_value=None):
+            quote = provider.get_quote("600519")
+        self.assertIsNotNone(quote)
+        self.assertEqual(quote.price, 100)
+        self.assertEqual(quote.freshness, "stale")
+        self.assertFalse(quote.reliable)
+
+    def test_reliable_fallback_replaces_stale_observation(self):
+        now = datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0)
+
+        class Router:
+            def query_with_validation(self, market, category, **kwargs):
+                return SimpleNamespace(
+                    success=True, source="a", data={"price": 100, "timestamp": "2020-01-02T15:00:00+08:00"},
+                    fetched_at=0.0, confidence=0.9, validated=False, source_count=1,
+                    source_observations=[], conflicts=[],
+                )
+
+        fresh = MarketQuote("600519", price=101, timestamp=now.isoformat(), source="eastmoney",
+                            freshness="realtime", quality="actual")
+        provider = LiveDataProvider(router=Router(), cache_ttl=0, use_network=True)
+        with mock.patch.object(research_data.EastmoneyClient, "quote", return_value=fresh):
+            quote = provider.get_quote("600519")
+        self.assertEqual(quote.price, 101)
+        self.assertEqual(quote.source, "eastmoney")
+        self.assertTrue(quote.reliable)
 
     def test_collect_returns_partial_data_after_total_budget(self):
         release = threading.Event()
@@ -232,7 +282,7 @@ class TestMarketPerformanceSummary(unittest.TestCase):
 class TestResearchCollaboration(unittest.TestCase):
     def test_hub_report_contains_validation_and_playbook(self):
         report = ResearchHub().analyze("600519", data=make_data())
-        self.assertEqual(report.schema_version, "16.0")
+        self.assertEqual(report.schema_version, "17.2")
         self.assertTrue(report.prediction_playbook)
         self.assertTrue(any(f.validation.get("evaluated", 0) for f in report.forecasts))
         self.assertIn("provenance", report.data_quality.to_dict())
@@ -278,6 +328,40 @@ class TestResearchCollaboration(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["case_count"], 1)
             self.assertEqual(len(payload["forecasts"]), 5)
+
+
+class TestRegimeConditioningV171(unittest.TestCase):
+    """v17.1：体制条件化激活、点时自动检测、展宽覆盖诚实。"""
+
+    def _bull_series(self, n=260):
+        random.seed(7)
+        p = [100.0]
+        for _ in range(n - 1):
+            p.append(p[-1] * (1 + 0.0015 + random.gauss(0, 0.012)))
+        return p
+
+    def test_regime_conditioning_changes_output(self):
+        from stock_researcher.research_case_forecasting import CaseBasedForecastEngine
+        eng = CaseBasedForecastEngine()
+        p = self._bull_series()
+        bull = eng.forecast_horizon(p, "5d", 5, symbol="T", regime="bull")
+        bear = eng.forecast_horizon(p, "5d", 5, symbol="T", regime="bear")
+        self.assertNotAlmostEqual(bull.probability_up, bear.probability_up, places=3)
+
+    def test_auto_detect_regime(self):
+        from stock_researcher.research_case_forecasting import CaseBasedForecastEngine, _normalize_regime
+        eng = CaseBasedForecastEngine()
+        f = eng.forecast_horizon(self._bull_series(), "5d", 5, symbol="T", regime="unknown")
+        self.assertEqual(f.regime, "bull")
+        self.assertEqual(_normalize_regime("牛市"), "bull")
+        self.assertEqual(_normalize_regime("bearish"), "bear")
+
+    def test_validation_reports_raw_coverage(self):
+        from stock_researcher.research_case_forecasting import CaseBasedForecastEngine
+        eng = CaseBasedForecastEngine()
+        f = eng.forecast_horizon(self._bull_series(), "5d", 5, symbol="T")
+        self.assertIn("interval_coverage_raw", f.validation)
+        self.assertIn("interval_coverage", f.validation)
 
 
 if __name__ == "__main__":

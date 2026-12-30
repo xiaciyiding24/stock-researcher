@@ -6,7 +6,7 @@ Money Flow Data Fetching
 """
 
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from stock_researcher.data_market import MarketData
 

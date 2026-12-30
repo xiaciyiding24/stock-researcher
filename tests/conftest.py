@@ -8,7 +8,10 @@ v7.1 强化：
 import sys
 import types
 import os
+import socket
 from pathlib import Path
+
+import pytest
 
 # 阻止字节码生成（conftest.py 被 import 时，Python 已先编译，但通过环境变量可抑制）
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
@@ -65,6 +68,46 @@ _crawl_stub.read_json = lambda p, d=None: d
 _crawl_stub.write_json = lambda p, d, indent=2: True
 _crawl_stub.detect_encoding = lambda r, d="utf-8": d
 sys.modules["crawl_utils"] = _crawl_stub
+
+
+# === 离线确定性：测试不依赖真实外网 ===
+# 测试套件里大量用例走“联网失败即降级”的路径；若真实拨号，每次超时 + 重试 +
+# 全局限流会让一个用例卡 20~30 秒，且结果随网络环境波动。这里在测试期把真实
+# 连接快速失败，并让东方财富客户端单次失败即降级（只改测试期进程，不改交付代码）。
+
+
+def _offline_create_connection(*args, **kwargs):
+    raise OSError("tests run offline: live network disabled")
+
+
+
+
+@pytest.fixture(autouse=True)
+def _offline_network(monkeypatch):
+    """阻断真实外网连接，让联网降级路径立即可达且结果确定。"""
+    monkeypatch.setattr(socket, "create_connection", _offline_create_connection)
+    # 部分测试会重载/弹出 stock_researcher.* 子模块（如 test_v80 的清理夹具），
+    # 因此每个用例都重新收紧一次客户端重试与限流，而不是只在 conftest 导入时改一次。
+    #
+    # 已知失效（刻意保留）：test_v71_analysis 在「收集期」就把
+    # stock_researcher.data_global_market 换成只含 analyze_gold_factors 的桩模块，
+    # 所以下面两个分支都拿不到 EastMoneyClient，这段收紧实际是 no-op。
+    # 曾试着在 conftest 里提前导入真实模块来修好它：收紧确实生效了，但套件反而
+    # 从 31.9s 变成 36.2s（test_v90_suite::test_detect_cycle_stage +4.4s），
+    # 因为提前导入改变了全套件的模块解析顺序。修它之前请先量一遍。
+    mod = sys.modules.get("stock_researcher.data_global_market")
+    if mod is not None and hasattr(mod, "EastMoneyClient"):
+        monkeypatch.setattr(mod.EastMoneyClient, "RETRIES", 1)
+        monkeypatch.setattr(mod.EastMoneyClient, "MIN_INTERVAL", 0.0)
+    else:
+        try:
+            from stock_researcher.data_global_market import EastMoneyClient as _Client
+        except Exception:
+            _Client = None
+        if _Client is not None:
+            monkeypatch.setattr(_Client, "RETRIES", 1)
+            monkeypatch.setattr(_Client, "MIN_INTERVAL", 0.0)
+    yield
 
 
 def pytest_configure(config):

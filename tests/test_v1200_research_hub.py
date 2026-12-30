@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 统一研究编排、证据链与 CLI 能力测试。"""
 import json
 import os
@@ -61,7 +61,7 @@ class TestStockReport(unittest.TestCase):
 
     def test_report_structure(self):
         r = self.report
-        self.assertEqual(r.schema_version, "16.0")
+        self.assertEqual(r.schema_version, "17.2")
         self.assertEqual(r.symbol, "600519")
         self.assertIn(r.direction, ("bullish", "bearish", "neutral"))
         self.assertTrue(r.executive_summary)

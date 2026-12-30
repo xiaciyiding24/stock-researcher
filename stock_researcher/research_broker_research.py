@@ -213,11 +213,6 @@ def analyze_broker_research(code: str) -> Dict:
     return BrokerResearcher().analyze(code)
 
 
-def implied_upside(target_price_mean: Optional[float], current_price: Optional[float]) -> Optional[float]:
-    """目标价隐含上涨空间 %"""
-    if not target_price_mean or not current_price or current_price <= 0:
-        return None
-    return round((target_price_mean - current_price) / current_price * 100, 2)
 
 
 def format_broker_report(result: Dict) -> str:

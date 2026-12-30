@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 Research Analysis."""
 from __future__ import annotations
 import math
@@ -6,12 +6,13 @@ import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from stock_researcher.asset_profiles import apply_asset_guardrails, normalize_asset_type
 from stock_researcher.research_contracts import (
     EvidenceLedger, Factor, ForecastDistribution, FundSnapshot, FuturesCurve,
-    MarketQuote, NewsItem, PriceSeries, Scenario, clamp, finite, now_iso,
-    parse_datetime, pct, percentile, safe_float, stable_hash, to_iso,
+    NewsItem, PriceSeries, Scenario, clamp, finite, now_iso,
+    parse_datetime, pct, percentile, safe_float, stable_hash, to_iso
 )
 
 HORIZON_LABELS: Tuple[Tuple[str, int], ...] = (
@@ -262,7 +263,7 @@ class ResearchAnalyzer:
                       evidence_ids=[eid], quality=quality)
 
     @staticmethod
-    def weighted_score(factors: Sequence[Factor]) -> Tuple[float, float]:
+    def weighted_score(factors: Sequence[Factor], expected_weight: Optional[float] = None) -> Tuple[float, float]:
         if not factors:
             return 0.0, 0.0
         total_w = sum(max(0.0, f.weight) * max(0.1, f.confidence) for f in factors)
@@ -273,6 +274,14 @@ class ResearchAnalyzer:
                                          for f in factors)) / max(1, len(factors)))
         confidence = clamp(0.35 + 0.45 * (sum(f.confidence for f in factors) / len(factors))
                            + 0.20 * (1.0 - agreement), 0.0, 0.95)
+        # 覆盖惩罚：实到因子权重占满配权重越低，置信度越低，避免缺因子虚高。
+        if expected_weight and expected_weight > 0:
+            present_w = sum(max(0.0, f.weight) for f in factors)
+            coverage = clamp(present_w / expected_weight, 0.0, 1.0)
+            confidence *= 0.45 + 0.55 * coverage
+        # 单因子封顶：一个因子不足以支撑高置信结论。
+        if len(factors) == 1:
+            confidence = min(confidence, 0.45)
         return round(score, 1), round(confidence, 3)
 
     def technical(self, series: PriceSeries, asset_type: str = "stock") -> AnalysisBundle:
@@ -357,7 +366,7 @@ class ResearchAnalyzer:
                 0.10, 0.55, f"5/20日量比 {vol_ratio:.2f}",
                 "成交量比率", {"volume_ratio_5_20": vol_ratio}, src, quality="derived",
             ))
-        score, confidence = self.weighted_score(factors)
+        score, confidence = self.weighted_score(factors, expected_weight=1.0)
         quality = "actual" if n >= 120 and series.quality == "actual" else "derived" if n >= 60 else "estimated"
         risks = []
         if vol is not None and vol >= 35:
@@ -528,13 +537,23 @@ class ResearchAnalyzer:
         }
         factors: List[Factor] = []
         if metrics["roe"] is not None or metrics["gross_margin"] is not None:
-            roe_score = clamp(((metrics["roe"] if metrics["roe"] is not None else 8) - 8) * 4, -60, 80)
-            margin_score = clamp(((metrics["gross_margin"] if metrics["gross_margin"] is not None else 20) - 20) * 1.5, -40, 40)
-            score = clamp(0.6 * roe_score + 0.4 * margin_score, -100, 100)
-            roe_text = "ROE=" + '—' if metrics["roe"] is None else "ROE={:.1f}%".format(metrics["roe"])
-            gm_text = chr(27611)+chr(21033)+chr(29575) + "=" + '—' if metrics["gross_margin"] is None else chr(27611)+chr(21033)+chr(29575) + "={:.1f}%".format(metrics["gross_margin"])
+            have_roe = metrics["roe"] is not None
+            have_gm = metrics["gross_margin"] is not None
+            roe_score = clamp((metrics["roe"] - 8) * 4, -60, 80) if have_roe else None
+            margin_score = clamp((metrics["gross_margin"] - 20) * 1.5, -40, 40) if have_gm else None
+            # 铁律①：缺失分量不顶替默认值，只按实到分量加权评分。
+            if have_roe and have_gm:
+                score = clamp(0.6 * roe_score + 0.4 * margin_score, -100, 100)
+            elif have_roe:
+                score = clamp(roe_score, -100, 100)
+            else:
+                score = clamp(margin_score, -100, 100)
+            roe_text = "ROE=" + '—' if not have_roe else "ROE={:.1f}%".format(metrics["roe"])
+            gm_text = chr(27611)+chr(21033)+chr(29575) + "=" + '—' if not have_gm else chr(27611)+chr(21033)+chr(29575) + "={:.1f}%".format(metrics["gross_margin"])
+            base_conf = 0.6 if str(data.get("quality") or "actual") == "derived" else 0.75
             factors.append(self._factor(
-                "盈利能力", "fundamental", score, 0.25, 0.6 if str(data.get("quality") or "actual") == "derived" else 0.75,
+                "盈利能力", "fundamental", score, 0.25,
+                base_conf if (have_roe and have_gm) else base_conf * 0.7,
                 roe_text + chr(0xFF0C) + gm_text,
                 "盈利指标", {k: metrics[k] for k in ("roe", "gross_margin")},
                 "financial_data", quality=str(data.get("quality") or "actual"),
@@ -585,14 +604,18 @@ class ResearchAnalyzer:
         fund_type = snapshot.fund_type if snapshot else ""
         if fund_type == "otc":
             warnings.append("场外基金无实时净值；盘中估值仅作参考，申购赎回以基金公司确认净值为准")
-        if metrics.get("available"):
+        sample_size = int(metrics.get("sample_size", 0) or 0)
+        if metrics.get("available") and sample_size < 20:
+            warnings.append(f"基金净值样本仅 {sample_size} 条，低于20条最低分析要求，不形成绩效方向结论")
+            metrics["minimum_history"] = 20
+        elif metrics.get("available"):
             score = clamp((metrics.get("sharpe") or 0) * 24
                           + (metrics.get("annual_return_pct") or 0) * 1.2
                           + (metrics.get("max_drawdown_pct") or 0) * 1.1,
                           -100, 100)
             factors.append(self._factor(
                 "基金绩效", "fund", score, 0.45,
-                0.75 if metrics.get("sample_size", 0) >= 120 else 0.55,
+                0.75 if sample_size >= 120 else 0.55,
                 f"年化收益 {metrics.get('annual_return_pct') or 0:+.1f}%，"
                 f"Sharpe {metrics.get('sharpe') or 0:.2f}，最大回撤 {metrics.get('max_drawdown_pct') or 0:.1f}%",
                 "基金绩效指标", {k: metrics.get(k) for k in
@@ -601,7 +624,7 @@ class ResearchAnalyzer:
             ))
             if metrics.get("max_drawdown_pct", 0) <= -20:
                 risks.append(f"历史最大回撤 {metrics['max_drawdown_pct']:.1f}%，需匹配自身风险承受力")
-        if benchmark and benchmark.usable and series and series.usable:
+        if benchmark and benchmark.usable and series and series.usable and sample_size >= 20:
             ar = _simple_returns(series.closes)
             br = _simple_returns(benchmark.closes)
             n = min(len(ar), len(br))
@@ -637,17 +660,72 @@ class ResearchAnalyzer:
             ))
             if abs(premium) >= 2:
                 risks.append("ETF 折溢价偏高，需关注流动性与跟踪误差")
+        if snapshot and sample_size >= 20:
+            optional_metrics = {
+                "expense_ratio_pct": snapshot.expense_ratio,
+                "management_fee_pct": snapshot.management_fee,
+                "custody_fee_pct": snapshot.custody_fee,
+                "fund_size_yi": snapshot.fund_size_yi,
+                "manager_tenure_years": snapshot.manager_tenure_years,
+                "top10_holding_pct": snapshot.top10_holding_pct,
+                "benchmark_name": snapshot.benchmark,
+                "holdings_as_of": snapshot.holdings_as_of,
+                "manager": snapshot.manager,
+                "style": snapshot.style,
+            }
+            metrics.update({k: v for k, v in optional_metrics.items() if v not in (None, "")})
+            expense = snapshot.expense_ratio
+            if expense is None and snapshot.management_fee is not None and snapshot.custody_fee is not None:
+                expense = snapshot.management_fee + snapshot.custody_fee
+            if expense is not None:
+                factors.append(self._factor(
+                    "费率成本", "fund", clamp((1.5 - expense) * 45, -60, 60), 0.15, 0.80,
+                    f"综合费率约 {expense:.2f}%（管理费+托管费口径，以基金合同为准）",
+                    "基金费率", {"expense_ratio_pct": expense},
+                    snapshot.source or "fund_metadata", quality="actual",
+                ))
+                if expense >= 1.5:
+                    risks.append(f"综合费率较高（约 {expense:.2f}%），长期复利损耗需关注")
+            if snapshot.manager_tenure_years is not None:
+                tenure = snapshot.manager_tenure_years
+                factors.append(self._factor(
+                    "经理稳定性", "fund", clamp((tenure - 3) * 12, -40, 70), 0.10, 0.65,
+                    f"现任经理任职约 {tenure:.1f} 年；任职长度不代表未来业绩",
+                    "基金经理任期", {"manager_tenure_years": tenure, "manager": snapshot.manager},
+                    snapshot.source or "fund_metadata", quality="actual",
+                ))
+                if tenure < 1:
+                    risks.append("基金经理任职时间较短，历史业绩归因需谨慎")
+            if snapshot.top10_holding_pct is not None:
+                concentration = snapshot.top10_holding_pct
+                factors.append(self._factor(
+                    "持仓集中度", "fund", clamp((45 - concentration) * 1.5, -70, 45), 0.10, 0.70,
+                    f"前十大持仓占比 {concentration:.1f}%（数据日期 {snapshot.holdings_as_of or '未知'}）",
+                    "持仓集中度", {"top10_holding_pct": concentration,
+                                   "holdings_as_of": snapshot.holdings_as_of},
+                    snapshot.source or "fund_metadata", quality="actual",
+                ))
+                if concentration >= 60:
+                    risks.append("前十大持仓占比较高，个股/行业集中风险需关注")
+            if snapshot.fund_size_yi is not None:
+                size = snapshot.fund_size_yi
+                if size < 2:
+                    risks.append(f"基金规模约 {size:.2f} 亿元，需关注清盘与流动性风险")
+                elif size > 500:
+                    risks.append(f"基金规模约 {size:.2f} 亿元，大规模基金的灵活性与容量需关注")
         if not factors:
-            return AnalysisBundle(warnings=warnings + ["基金净值/估值数据不足"],
+            return AnalysisBundle(warnings=list(dict.fromkeys(warnings + ["基金净值/估值数据不足"])),
                                   metrics=metrics, quality="insufficient",
-                                  specialized={"fund_type": fund_type})
+                                  specialized={"fund_type": fund_type,
+                                               "minimum_history": 20})
         score, confidence = self.weighted_score(factors)
-        quality = "actual" if metrics.get("sample_size", 0) >= 120 and series.quality == "actual" else "derived"
+        quality = "actual" if sample_size >= 120 and series.quality == "actual" else "derived"
         return AnalysisBundle(score=score, confidence=confidence, factors=factors,
-                              metrics=metrics, warnings=warnings + list(series.warnings),
-                              risks=risks, quality=quality,
+                              metrics=metrics, warnings=list(dict.fromkeys(warnings + list(series.warnings))),
+                              risks=list(dict.fromkeys(risks)), quality=quality,
                               specialized={"fund_type": fund_type,
-                                           "fund_snapshot": snapshot.to_dict() if snapshot else None})
+                                           "fund_snapshot": snapshot.to_dict() if snapshot else None,
+                                           "minimum_history": 20})
 
     def futures(self, curve: Optional[FuturesCurve], series: PriceSeries,
                 spot_price: Optional[float] = None,
@@ -779,9 +857,6 @@ HIGH_IMPACT = ("立案", "退市", "违约", "暴雷", "破产", "并购", "重�
 NEGATIONS = ("不", "未", "无", "否认", "没有", "并非", "暂不")
 
 
-def _news_text(item: Dict[str, Any]) -> str:
-    return " ".join(str(item.get(k) or "") for k in
-                    ("title", "content", "summary", "digest"))
 
 
 def _source_reliability(source: str) -> Tuple[str, float]:
@@ -896,10 +971,13 @@ def _term_structure(contracts: Sequence[Any]) -> Dict[str, Any]:
     if len(valid) >= 2:
         nxt = valid[1]
         days = (nxt.days_to_expiry or 0) - (front.days_to_expiry or 0)
-        if days <= 0:
-            days = 30
         slope = (nxt.price / front.price - 1.0) * 100 if front.price else None
-        annualized = (front.price / nxt.price - 1.0) * 100 * 365 / days if nxt.price else None
+        # 铁律①：到期日缺失/非正时不伪造 30 天，年化展期收益置为不可用。
+        if days > 0 and nxt.price:
+            annualized = (front.price / nxt.price - 1.0) * 100 * 365 / days
+        else:
+            annualized = None
+            days = None
         structure = "contango" if (slope or 0) > 0.2 else "backwardation" if (slope or 0) < -0.2 else "flat"
         out.update({"next_contract": nxt.contract, "next_price": nxt.price,
                     "calendar_days": days, "slope_pct": slope,
@@ -942,16 +1020,23 @@ def build_scenarios(forecasts: Sequence[ForecastDistribution],
             return (0.0, 0.0)
         return (current_price * (1 + low_ret / 100),
                 current_price * (1 + high_ret / 100))
+    # 情景概率来自预测分布的方向概率，而非固定先验（不装）。
+    p_down, p_flat, p_up = chosen.probability_down, chosen.probability_flat, chosen.probability_up
+    tot = p_down + p_flat + p_up
+    if tot > 1e-9:
+        p_down, p_flat, p_up = p_down / tot, p_flat / tot, p_up / tot
+    else:
+        p_down, p_flat, p_up = 0.20, 0.60, 0.20
     return [
-        Scenario(name="熊市情景", probability=0.20, return_pct=q05,
+        Scenario(name="熊市情景", probability=round(p_down, 4), return_pct=q05,
                  price_range=rng(q05, q25),
                  assumptions=["波动率维持或上升", "风险偏好下降", "无额外利好催化"],
                  triggers=["跌破关键支撑", "资金持续净流出", "负面事件发酵"]),
-        Scenario(name="基准情景", probability=0.60, return_pct=q50,
+        Scenario(name="基准情景", probability=round(p_flat, 4), return_pct=q50,
                  price_range=rng(q25, q75),
                  assumptions=["宏观与行业环境基本延续", "估值与盈利预期不变"],
                  triggers=["价格围绕趋势中枢震荡", "成交量维持常态"]),
-        Scenario(name="牛市情景", probability=0.20, return_pct=q95,
+        Scenario(name="牛市情景", probability=round(p_up, 4), return_pct=q95,
                  price_range=rng(q75, q95),
                  assumptions=["风险偏好改善", "盈利/政策催化超预期", "资金流入增强"],
                  triggers=["放量突破关键压力", "正面事件催化"]),
@@ -1063,16 +1148,38 @@ class EmpiricalForecastEngine:
             "p_up": sum(w for v, w in zip(vals, weights) if v > 0),
         }
 
-    def forecast_horizon(self, prices: Sequence[float], label: str, days: int) -> ForecastDistribution:
+    def forecast_horizon(self, prices: Sequence[float], label: str, days: int,
+                         dates: Optional[Sequence[Any]] = None,
+                         asset_type: str = "stock") -> ForecastDistribution:
+        origin = parse_datetime(dates[-1]) if dates and len(dates) == len(prices) else None
+        origin_iso = origin.isoformat() if origin else ""
+
+        def finalize(forecast: ForecastDistribution) -> ForecastDistribution:
+            forecast.asset_type = normalize_asset_type(asset_type)
+            if origin_iso:
+                forecast.as_of = origin_iso
+                forecast.period_start = origin_iso
+            return apply_asset_guardrails(forecast, asset_type)
+
         vals = finite(prices)
-        if len(vals) != len(prices) or any(x <= 0 for x in vals):
-            return ForecastDistribution(
+        if not vals:
+            return finalize(ForecastDistribution(
                 horizon=label, horizon_days=days, direction="neutral",
-                probability_up=0.5, probability_down=0.45, probability_flat=0.05,
+                probability_up=0.0, probability_down=0.0, probability_flat=0.0,
+                median_return_pct=0.0, mean_return_pct=0.0, quantiles={},
+                confidence=0.0, sample_size=0, method="empirical_knn",
+                quality="insufficient", abstain=True,
+                warnings=["历史价格序列为空，无可用输入，预测弃权"],
+            ))
+        if len(vals) != len(prices) or any(x <= 0 for x in vals):
+            return finalize(ForecastDistribution(
+                horizon=label, horizon_days=days, direction="neutral",
+                probability_up=0.0, probability_down=0.0, probability_flat=0.0,
+                median_return_pct=0.0, mean_return_pct=0.0, quantiles={},
                 confidence=0.0, sample_size=0, method="empirical_knn",
                 quality="insufficient", abstain=True,
                 warnings=["价格含非有限值或非正数；拒绝压缩时间轴，预测弃权"],
-            )
+            ))
         n = len(vals)
         rets = _log_returns(vals[-min(101, n):]) if n >= 2 else []
         daily_vol = _stdev(rets) if len(rets) >= 2 else 0.0
@@ -1080,17 +1187,15 @@ class EmpiricalForecastEngine:
         flat_threshold = max(0.20, period_sigma * 0.25)
         feats, targets, times = self._samples(vals, days)
         if not targets:
-            return ForecastDistribution(
+            return finalize(ForecastDistribution(
                 horizon=label, horizon_days=days, direction="neutral",
-                probability_up=0.5, probability_down=0.45, probability_flat=0.05,
+                probability_up=0.0, probability_down=0.0, probability_flat=0.0,
                 median_return_pct=0.0, mean_return_pct=0.0,
-                quantiles={"p05": -period_sigma, "p25": -period_sigma * 0.4,
-                           "p50": 0.0, "p75": period_sigma * 0.4,
-                           "p95": period_sigma},
+                quantiles={},
                 confidence=0.05, sample_size=0, method="empirical_knn",
                 quality="insufficient", abstain=True,
                 warnings=["历史样本不足，无法估计该周期分布"],
-            )
+            ))
         # 上涨/震荡/下跌必须互斥；旧实现把小幅正收益同时计入上涨和震荡，
         # 导致 p_down 被系统性压低、概率不再构成完整分布。
         base_up = sum(1 for x in targets if x > flat_threshold) / len(targets)
@@ -1171,7 +1276,7 @@ class EmpiricalForecastEngine:
                 direction = "bullish"
             elif p_down - p_up >= 0.08 and median_ret < -flat_threshold * 0.25:
                 direction = "bearish"
-        return ForecastDistribution(
+        return finalize(ForecastDistribution(
             horizon=label, horizon_days=days, direction=direction,
             probability_up=round(p_up, 4), probability_down=round(p_down, 4),
             probability_flat=round(p_flat, 4), median_return_pct=round(median_ret, 3),
@@ -1182,7 +1287,7 @@ class EmpiricalForecastEngine:
             baseline_brier=round(baseline, 5) if baseline is not None else None,
             skill_score=round(skill, 4) if skill is not None else None,
             quality=quality, abstain=abstain, warnings=warnings,
-        )
+        ))
 
     def _oos_validation(self, prices: Sequence[float], days: int,
                         flat_threshold: float) -> Tuple[Optional[float], Optional[float], Optional[float], int]:
@@ -1231,8 +1336,10 @@ class EmpiricalForecastEngine:
         return brier, baseline, skill, len(briers)
 
     def forecast_multi(self, prices: Sequence[float],
-                       horizons: Optional[Sequence[Tuple[str, int]]] = None) -> List[ForecastDistribution]:
-        return [self.forecast_horizon(prices, label, days)
+                       horizons: Optional[Sequence[Tuple[str, int]]] = None,
+                       dates: Optional[Sequence[Any]] = None,
+                       asset_type: str = "stock") -> List[ForecastDistribution]:
+        return [self.forecast_horizon(prices, label, days, dates=dates, asset_type=asset_type)
                 for label, days in (horizons or self.horizons)]
 
 

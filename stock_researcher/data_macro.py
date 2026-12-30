@@ -5,10 +5,9 @@
 Macro Data Fetching
 """
 
-import re
 import json
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 try:
     from crawl_utils import safe_request

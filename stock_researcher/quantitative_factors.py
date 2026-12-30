@@ -28,9 +28,8 @@ result = library.calc_composite_score({
 ```
 """
 
-import math
 import logging
-from typing import Dict, List, Optional, Tuple
+from typing import Dict
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)

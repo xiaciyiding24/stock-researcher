@@ -20,7 +20,8 @@ import logging
 from typing import Dict, List, Optional, Any, Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import wraps
+
+from stock_researcher.data_errors import is_retryable_error
 
 logger = logging.getLogger(__name__)
 
@@ -185,9 +186,7 @@ class DataSourceManager:
         return None
 
     def _fetch_with_retry(self, source: DataSource, **kwargs) -> Optional[Any]:
-        """带重试的数据获取"""
-        import functools
-
+        """带重试的数据获取（只对瞬时网络错误退避，其余立即交给下一个源）"""
         for attempt in range(source.max_retries + 1):
             try:
                 start_time = time.time()
@@ -207,12 +206,11 @@ class DataSourceManager:
                 return result
 
             except Exception as e:
-                if attempt < source.max_retries:
-                    wait_time = 2 ** attempt  # 指数退避：1s, 2s, 4s
-                    logger.debug(f"Retry {attempt + 1}/{source.max_retries} for {source.name} after {wait_time}s")
-                    time.sleep(wait_time)
-                else:
+                if not is_retryable_error(e) or attempt >= source.max_retries:
                     raise
+                wait_time = 2 ** attempt  # 指数退避：1s, 2s, 4s
+                logger.debug(f"Retry {attempt + 1}/{source.max_retries} for {source.name} after {wait_time}s")
+                time.sleep(wait_time)
 
         return None
 
@@ -307,13 +305,6 @@ class DataSourceManager:
 _global_manager: Optional[DataSourceManager] = None
 
 
-def get_source_manager() -> DataSourceManager:
-    """获取全局数据源管理器"""
-    global _global_manager
-    if _global_manager is None:
-        _global_manager = DataSourceManager()
-        _setup_default_sources(_global_manager)
-    return _global_manager
 
 
 def _setup_default_sources(manager: DataSourceManager) -> None:
@@ -383,41 +374,3 @@ def _setup_default_sources(manager: DataSourceManager) -> None:
 # ============================================================
 # 装饰器：自动使用数据源管理器
 # ============================================================
-
-def with_fallback(category: str, use_cache: bool = True):
-    """
-    装饰器：为函数添加数据源降级能力
-
-    使用示例：
-    ```python
-    @with_fallback("realtime")
-    def get_stock_price(codes):
-        # 这里是主数据源的逻辑
-        return market.fetch_realtime(codes)
-    ```
-    """
-    def decorator(func: Callable) -> Callable:
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            manager = get_source_manager()
-
-            # 检查是否有注册的数据源
-            if category in manager._sources:
-                # 尝试使用管理器获取数据
-                result = manager.fetch(
-                    category,
-                    use_cache=use_cache,
-                    **kwargs
-                )
-                if result is not None:
-                    return result
-
-            # 降级到原函数
-            try:
-                return func(*args, **kwargs)
-            except Exception as e:
-                logger.error(f"Fallback function failed: {e}")
-                return None
-
-        return wrapper
-    return decorator

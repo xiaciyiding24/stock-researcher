@@ -18,7 +18,7 @@ if sys_path not in __import__("sys").path:
 
 from stock_researcher.constants import VERSION, RESEARCH_CAPABILITY_VERSION
 
-EXPECTED = "17.0.0"
+EXPECTED = "17.2.1"
 FRONTMATTER_LIMIT = 6144
 
 

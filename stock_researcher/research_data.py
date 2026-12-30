@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 数据获取、归一化与任意数据集摄入。
 
 覆盖：
@@ -16,8 +16,6 @@ import hashlib
 import ipaddress
 import json
 import logging
-import math
-import os
 import re
 import socket
 import threading
@@ -28,13 +26,14 @@ import urllib.request
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from stock_researcher.data_errors import is_retryable_error
 from stock_researcher.research_contracts import (
     CN_TZ, FundSnapshot, FuturesContract, FuturesCurve, MarketQuote,
-    PriceSeries, clamp, finite, now_iso, parse_datetime, safe_float, stable_hash, to_iso,
+    PriceSeries, clamp, now_iso, parse_datetime, safe_float, to_iso
 )
 
 MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
@@ -90,8 +89,10 @@ def _http_get(url: str, headers: Optional[Dict[str, str]] = None,
                 if len(body) > max_bytes:
                     raise DataAccessError("响应超过下载上限")
                 return body
-        except Exception as exc:  # 网络错误只在幂等 GET 上重试
+        except Exception as exc:  # 只对瞬时网络错误重试；DNS/拒连/4xx/超限立即失败
             last_err = exc
+            if not is_retryable_error(exc):
+                break
             if attempt < HTTP_MAX_ATTEMPTS - 1:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -404,7 +405,7 @@ class DatasetLoader:
     @staticmethod
     def to_price_series(dataset: Dataset, symbol: str, asset_type: str = "stock",
                         market: str = "cn", mapping: Optional[Dict[str, str]] = None) -> PriceSeries:
-        mapping = dict(mapping or dataset.mapping)
+        mapping = {**dict(dataset.mapping or {}), **dict(mapping or {})}
         close_col = mapping.get("close")
         if not close_col:
             raise DataAccessError("无法识别收盘价/净值列；请显式提供 mapping={'close': '列名'}")
@@ -786,6 +787,17 @@ def infer_market(symbol: str) -> Tuple[str, str, str]:
         return "us", s.split(":", 1)[1], "stock"
     if low.startswith(("fund:", "etf:")):
         return "cn", s.split(":", 1)[1], "fund"
+    if low.startswith("cn:"):
+        rest = s.split(":", 1)[1].strip()
+        if len(rest) == 8 and rest[:2].lower() in ("sh", "sz", "bj") and rest[2:].isdigit():
+            rest = rest[2:]
+        return infer_market(rest)
+    m_hk_suf = re.match(r"^(\d{1,5})\.HK$", s, re.I)
+    if m_hk_suf:
+        return "hk", m_hk_suf.group(1).zfill(5), "stock"
+    m_us_suf = re.match(r"^([A-Za-z][A-Za-z\-]{0,9})\.(US|OQ|N|NYSE|NASDAQ)$", s, re.I)
+    if m_us_suf:
+        return "us", m_us_suf.group(1).upper(), "stock"
     m = re.match(r"^([A-Za-z]{1,3})(\d{3,4})?$", s)
     if m and not s.isdigit():
         return "cn", s.upper(), "futures"
@@ -1206,6 +1218,64 @@ class CollectedData:
             "collected_at": self.collected_at,
         }
 
+def _tencent_hk_code(code: str) -> str:
+    c = str(code or "").strip().upper()
+    if c.endswith(".HK"):
+        c = c[:-3]
+    if not c:
+        return ""
+    return f"hk{c.zfill(5)}" if c.isdigit() else f"hk{c}"
+
+
+def _us_base_ticker(code: str) -> str:
+    u = str(code or "").strip().upper()
+    for suf in (".US", ".OQ", ".NYSE", ".NASDAQ", ".N"):
+        if u.endswith(suf):
+            u = u[:-len(suf)]
+            break
+    return u
+
+
+def _series_from_tc_rows(rows: Any, symbol: str, asset_type: str, market: str,
+                         days: int, source: str) -> Optional[PriceSeries]:
+    """把 [date, open, close, high, low, vol] 行转为 PriceSeries，过滤坏点并拒绝断档序列。"""
+    dates, opens, closes, highs, lows, volumes = [], [], [], [], [], []
+    for row in rows or []:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        vals = [safe_float(x, None) for x in row[1:5]]
+        if any(v is None or v <= 0 for v in vals):
+            continue
+        o, c, h, l = vals
+        if h < max(o, c, l) or l > min(o, c, h):
+            continue
+        d = str(row[0])[:10]
+        if dates and d <= dates[-1]:
+            continue
+        dates.append(d)
+        opens.append(o)
+        closes.append(c)
+        highs.append(h)
+        lows.append(l)
+        volumes.append(safe_float(row[5], 0.0) or 0.0)
+    if len(closes) < 20:
+        return None
+    tail_n = min(int(days), len(closes))
+    dates, opens, closes = dates[-tail_n:], opens[-tail_n:], closes[-tail_n:]
+    highs, lows, volumes = highs[-tail_n:], lows[-tail_n:], volumes[-tail_n:]
+    try:
+        dts = [datetime.strptime(d, "%Y-%m-%d") for d in dates]
+        if any((dts[i] - dts[i - 1]).days > 30 or (dts[i] - dts[i - 1]).days <= 0
+               for i in range(1, len(dts))):
+            return None
+    except ValueError:
+        return None
+    return PriceSeries(symbol=symbol, asset_type=asset_type, market=market,
+                       dates=dates, opens=opens, highs=highs, lows=lows,
+                       closes=closes, volumes=volumes, source=source,
+                       quality="actual", as_of=dates[-1])
+
+
 class LiveDataProvider:
     """统一实时/历史数据提供器，支持注入替身与离线覆盖。
 
@@ -1268,14 +1338,14 @@ class LiveDataProvider:
             return cached
         clean = symbol.split(":", 1)[-1] if ":" in symbol else symbol
         if asset_type == "fund":
-            mq = self._fund_quote(clean, market)
+            mq = self._fund_quote(clean, market) if self.use_network else None
             if mq:
                 mq = validate_quote(mq)
             if mq and mq.reliable:
                 self._cache_put(key, mq)
             return mq
         if asset_type == "futures":
-            fc = FuturesDataClient.quote(clean)
+            fc = FuturesDataClient.quote(clean) if self.use_network else None
             if fc:
                 q = MarketQuote(symbol=symbol, name=clean, asset_type="futures",
                                 market="cn", price=fc.price, prev_close=fc.prev_close,
@@ -1313,17 +1383,35 @@ class LiveDataProvider:
                     )
             except Exception:
                 q = None
-        if q is None or not q.reliable:
-            q = EastmoneyClient.quote(clean, asset_type=asset_type, market=market)
-        if q is None or not q.reliable:
-            q = self._marketdata_quote(clean, asset_type, market)
-        if q is None or not q.reliable:
-            q = self._yfinance_quote(clean, asset_type, market)
+        if self.use_network and (q is None or not q.reliable):
+            for fetcher in (
+                lambda: EastmoneyClient.quote(clean, asset_type=asset_type, market=market),
+                lambda: self._tencent_global_quote(clean, asset_type, market),
+                lambda: self._marketdata_quote(clean, asset_type, market),
+                lambda: self._yfinance_quote(clean, asset_type, market),
+            ):
+                q = self._better_quote(q, fetcher())
+                if q is not None and q.reliable:
+                    break
         if q is not None:
             q = validate_quote(q)
         if q and q.reliable:
             self._cache_put(key, q)
         return q
+
+    @staticmethod
+    def _better_quote(current: Optional[MarketQuote],
+                      candidate: Optional[MarketQuote]) -> Optional[MarketQuote]:
+        """挑更优的行情：可靠 > 可用 > 现有；回退失败不得抹掉已有的过期观测。"""
+        if candidate is None:
+            return current
+        if current is None:
+            return candidate
+        if candidate.reliable:
+            return candidate
+        if not current.reliable and candidate.valid:
+            return candidate
+        return current
 
     def _marketdata_quote(self, code: str, asset_type: str, market: str) -> Optional[MarketQuote]:
         if market != "cn":
@@ -1337,6 +1425,119 @@ class LiveDataProvider:
         except Exception:
             return None
         return None
+
+    def _tencent_global_quote(self, code: str, asset_type: str, market: str) -> Optional[MarketQuote]:
+        """港股/美股腾讯行情回退（免 key，带源端观测时间；东财/Yahoo 不可达时兜底）。"""
+        if not self.use_network or market not in ("hk", "us"):
+            return None
+        tc = _tencent_hk_code(code) if market == "hk" else f"us{_us_base_ticker(code)}"
+        if not tc:
+            return None
+        try:
+            body = _http_get(
+                f"https://qt.gtimg.cn/q={tc}",
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
+                timeout=8, budget=10,
+            )
+            text = body.decode("gb18030", errors="replace")
+            for line in text.splitlines():
+                if '"' not in line:
+                    continue
+                f = line.split('"')[1].split("~")
+                if len(f) < 40:
+                    continue
+                price = safe_float(f[3], None)
+                if not price or price <= 0:
+                    continue
+                dt = parse_datetime(f[30].strip()) if len(f) > 30 and f[30].strip() else None
+                ts_iso = dt.strftime("%Y-%m-%dT%H:%M:%S") if dt else ""
+                q = MarketQuote(
+                    symbol=code, name=f[1], asset_type=asset_type, market=market,
+                    price=price, prev_close=safe_float(f[4], None),
+                    open=safe_float(f[5], None), high=safe_float(f[33], None),
+                    low=safe_float(f[34], None), volume=safe_float(f[6], None),
+                    amount=safe_float(f[37], None), change_pct=safe_float(f[32], None),
+                    timestamp=ts_iso, source="tencent_quote", quality="actual",
+                    raw={"tc_symbol": (f"us{f[2].strip()}" if market == "us" else tc),
+                         "currency": "HKD" if market == "hk" else "USD"},
+                )
+                q = validate_quote(q)
+                return q if q.reliable else None
+        except Exception:
+            return None
+        return None
+
+    def _tencent_global_history(self, code: str, asset_type: str, market: str,
+                                days: int) -> Optional[PriceSeries]:
+        """港股/美股腾讯日 K 回退；强制 >=20 根且相邻日期间隔 <=30 天，拒绝断档垃圾序列。"""
+        if not self.use_network or market not in ("hk", "us"):
+            return None
+        candidates: List[str] = []
+        if market == "hk":
+            candidates = [_tencent_hk_code(code)]
+        else:
+            base = _us_base_ticker(code)
+            if not base:
+                return None
+            # 美股裸代码 usAAPL 在上游会返回 2011 与最新日两根断档数据；
+            # 必须带交易所后缀（如 AAPL.OQ / AAPL.N），先从腾讯报价 f[2] 取精确后缀。
+            suffix_tcs: List[str] = []
+            try:
+                body = _http_get(
+                    f"https://qt.gtimg.cn/q=us{base}",
+                    headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
+                    timeout=6, budget=8,
+                )
+                for line in body.decode("gb18030", errors="replace").splitlines():
+                    if '"' in line:
+                        f = line.split('"')[1].split("~")
+                        if len(f) > 2 and f[2].strip() and "." in f[2]:
+                            suffix_tcs.append(f"us{f[2].strip()}")
+            except Exception:
+                pass
+            candidates = list(dict.fromkeys(suffix_tcs + [f"us{base}.OQ", f"us{base}.N"]))
+        limit = max(int(days), 120)
+        for tc in candidates:
+            if not tc:
+                continue
+            try:
+                url = (f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?"
+                       f"param={tc},day,,,{limit},qfq")
+                body = _http_get(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
+                                 timeout=10, budget=12)
+                raw = json.loads(_decode_bytes(body))
+                node = ((raw or {}).get("data") or {}).get(tc) or {}
+                rows = node.get("qfqday") or node.get("day") or []
+                series = _series_from_tc_rows(rows, code, asset_type, market, days, "tencent_kline")
+                if series is not None:
+                    return series
+            except Exception:
+                continue
+        return None
+
+    def _sina_us_history(self, code: str, asset_type: str, market: str,
+                         days: int) -> Optional[PriceSeries]:
+        """美股新浪日 K 回退（腾讯后缀缺失/失败时兜底）。"""
+        if not self.use_network or market != "us":
+            return None
+        u = _us_base_ticker(code).lower()
+        if not u:
+            return None
+        try:
+            url = (f"https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/"
+                   f"var%20{u}=/US_MinKService.getDailyK?symbol={u}")
+            body = _http_get(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn/"},
+                             timeout=12, budget=15)
+            text = body.decode("utf-8", errors="replace")
+            m = re.search(r"\(\s*(\[.*\])\s*\)", text, re.S)
+            if not m:
+                return None
+            arr = json.loads(m.group(1))
+            rows = [[r.get("d"), r.get("o"), r.get("c"), r.get("h"), r.get("l"), r.get("v")]
+                    for r in arr if isinstance(r, dict)]
+            return _series_from_tc_rows(rows, code, asset_type, market, days, "sina_us_kline")
+        except Exception:
+            return None
 
     def _yfinance_quote(self, code: str, asset_type: str, market: str) -> Optional[MarketQuote]:
         try:
@@ -1395,16 +1596,21 @@ class LiveDataProvider:
         clean = symbol.split(":", 1)[-1] if ":" in symbol else symbol
         series = None
         if asset_type == "fund":
-            series = FundDataClient.history(clean, days=days)
+            series = FundDataClient.history(clean, days=days) if self.use_network else None
         elif asset_type == "futures":
-            series = FuturesDataClient.history(clean, days=days)
+            series = FuturesDataClient.history(clean, days=days) if self.use_network else None
         else:
-            if market == "cn":
+            if market == "cn" and self.use_network:
                 series = EastmoneyClient.kline(clean, asset_type=asset_type, market=market, days=days)
                 if series is None:
                     series = self._marketdata_history(clean, asset_type, market, days)
+            elif market in ("hk", "us") and self.use_network:
+                series = self._tencent_global_history(clean, asset_type, market, days)
+                if series is None and market == "us":
+                    series = self._sina_us_history(clean, asset_type, market, days)
             if series is not None and self.validate_history:
-                secondary = self._marketdata_history(clean, asset_type, market, days) if market == "cn" else None
+                secondary = (self._marketdata_history(clean, asset_type, market, days)
+                             if market == "cn" and self.use_network else None)
                 if secondary is None:
                     router = self._router()
                     if router is not None:
@@ -1428,7 +1634,7 @@ class LiveDataProvider:
                                                           result.source, days)
                     except Exception:
                         pass
-            if series is None:
+            if series is None and self.use_network:
                 series = self._yfinance_history(clean, asset_type, market, days)
         if series and series.usable:
             if series.source_count <= 0:
@@ -1615,7 +1821,7 @@ class LiveDataProvider:
                 if asset_type in ("stock", "fund", "index") and market == "cn":
                     tasks[pool.submit(_safe, "announcements", self.get_announcements,
                                       symbol, clean)] = "announcements"
-            if include_flow and asset_type in ("stock", "index") and self.use_network and "money_flow" not in overrides:
+            if include_flow and market == "cn" and asset_type in ("stock", "index") and self.use_network and "money_flow" not in overrides:
                 tasks[pool.submit(_safe, "money_flow", self.get_money_flow, clean, market)] = "money_flow"
             if include_fundamentals and asset_type == "stock" and market == "cn" and self.use_network and "fundamentals" not in overrides:
                 tasks[pool.submit(_safe, "fundamentals", self.get_fundamentals, clean, market)] = "fundamentals"
@@ -1673,7 +1879,7 @@ class LiveDataProvider:
             out.history = PriceSeries(symbol=symbol, asset_type=asset_type, market=market,
                                       closes=[out.quote.price], source=out.quote.source,
                                       quality="insufficient",
-                                      as_of=out.quote.timestamp or now_iso(),
+                                      as_of=out.quote.timestamp or "",
                                       warnings=["仅有最新报价，无法计算可靠的时序指标"])
         if out.history and out.history.quality == "insufficient":
             out.warnings.append("历史序列不足，时序分析与概率预测应弃权或降级")
@@ -1686,7 +1892,13 @@ class LiveDataProvider:
             out.sources = sorted(set(out.sources + ["东方财富公告"]))
         for obj in (out.quote, out.history, out.fund_snapshot, out.futures_curve):
             out.warnings.extend(getattr(obj, "warnings", []) if obj else [])
-        out.extras.setdefault("data_cutoff", out.history.as_of if out.history else out.collected_at)
+        cutoff = (out.history.as_of if out.history and out.history.as_of else "")
+        if not cutoff and out.quote and out.quote.valid and out.quote.timestamp:
+            cutoff = out.quote.timestamp
+        if not cutoff and out.fund_snapshot and getattr(out.fund_snapshot, "nav_date", ""):
+            cutoff = str(out.fund_snapshot.nav_date)
+        # 无真实行情时间戳时保持空串，绝不用抓取时间冒充数据截止时间
+        out.extras.setdefault("data_cutoff", cutoff)
         out.extras.setdefault("clean_symbol", clean)
         return out
 
@@ -1827,6 +2039,17 @@ def _fund_snapshot_from_quote(quote: MarketQuote, code: str) -> FundSnapshot:
         fund_type=str(raw.get("fund_type") or FundDataClient.fund_type(code)),
         source=quote.source, quality=quote.quality,
         warnings=list(quote.warnings),
+        expense_ratio=safe_float(raw.get("expense_ratio"), None),
+        management_fee=safe_float(raw.get("management_fee"), None),
+        custody_fee=safe_float(raw.get("custody_fee"), None),
+        fund_size_yi=safe_float(raw.get("fund_size_yi"), None),
+        manager_tenure_years=safe_float(raw.get("manager_tenure_years"), None),
+        top10_holding_pct=safe_float(raw.get("top10_holding_pct"), None),
+        benchmark=str(raw.get("benchmark") or ""),
+        holdings_as_of=str(raw.get("holdings_as_of") or ""),
+        manager=str(raw.get("manager") or ""),
+        style=str(raw.get("style") or ""),
+        metadata=dict(raw.get("metadata") or {}) if isinstance(raw.get("metadata"), dict) else {},
     )
     return snap
 

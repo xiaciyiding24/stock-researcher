@@ -15,7 +15,7 @@ v17 瘦身：本文件由下列 v16 模块原样合并而成，各节以「原 x
 # """
 
 import math
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple
 from dataclasses import dataclass
 
 
@@ -986,83 +986,6 @@ class TechnicalAnalyzer:
 # ============================================================
 # v3.1.0 增量 — ATR 自适应止损 / 趋势强度评分
 # ============================================================
-def atr_trailing_stop(prices, highs, lows, atr_period=14, atr_multiple=2.5):
-    """基于 ATR 的移动止损价 — 返回当前应设的止损位。
-
-    Args:
-        prices, highs, lows: 等长的价格序列
-        atr_period: ATR 计算窗口
-        atr_multiple: 止损距离 = ATR × 倍数
-    """
-    import numpy as _np
-    p = _np.array(prices, dtype=float)
-    h = _np.array(highs, dtype=float)
-    l = _np.array(lows, dtype=float)
-    n = min(len(p), len(h), len(l))
-    if n < atr_period + 1:
-        return {'stop': None, 'atr': None, 'recommendation': '样本不足'}
-    trs = []
-    for i in range(-atr_period, 0):
-        tr = max(h[i] - l[i],
-                 abs(h[i] - p[i - 1]),
-                 abs(l[i] - p[i - 1]))
-        trs.append(tr)
-    atr = float(_np.mean(trs))
-    price = float(p[-1])
-    stop = price - atr * atr_multiple
-    if price < l[-atr_period:].min():
-        rec = '当前价已近周期低点，建议重新评估入场'
-    elif price > h[-atr_period:].max():
-        rec = '当前价已近周期高点，注意回落风险'
-    else:
-        rec = f'ATR({atr_period})={atr:.2f}，建议将止损设为 {stop:.2f}'
-    return {
-        'stop': round(stop, 4),
-        'atr': round(atr, 4),
-        'price': round(price, 4),
-        'recommendation': rec,
-    }
-
-
-def trend_strength(prices, short=20, long=60):
-    """趋势强度评分 (-100 ~ +100)，结合均线斜率与价效比。"""
-    import numpy as _np
-    p = _np.array(prices, dtype=float)
-    if len(p) < long:
-        return {'score': 0, 'level': '数据不足'}
-    ma_s = float(_np.mean(p[-short:]))
-    ma_l = float(_np.mean(p[-long:]))
-    diff = (ma_s - ma_l) / max(ma_l, 1e-9) * 100
-    if len(p) >= 2 * short:
-        prev_ma_s = float(_np.mean(p[-2 * short:-short]))
-        slope = (ma_s - prev_ma_s) / max(prev_ma_s, 1e-9) * 100
-    else:
-        slope = diff
-    tail = p[-short:]
-    rng = float(_np.max(tail) - _np.min(tail))
-    avg_close = float(_np.mean(tail))
-    direction = abs(p[-1] - p[-short]) / max(avg_close, 1e-9) * 100
-    efficiency = direction / (rng + 1e-9)
-    efficiency = max(0, min(1, efficiency))
-    score_raw = 0.5 * diff + 0.5 * slope
-    score = max(-100, min(100, score_raw * efficiency * 5))
-    if score > 60:
-        level = '强上升趋势'
-    elif score > 25:
-        level = '温和上升'
-    elif score < -60:
-        level = '强下降趋势'
-    elif score < -25:
-        level = '温和下降'
-    else:
-        level = '震荡 / 无明显趋势'
-    return {
-        'score': round(score, 1),
-        'level': level,
-        'ma_slope_pct': round(slope, 3),
-        'ma_gap_pct': round(diff, 3),
-        'efficiency': round(efficiency, 4),
-    }
 
 
 # ══════════════════════════════════════════════════════════════════════════════

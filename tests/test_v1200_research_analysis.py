@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 多资产分析、新闻与概率预测测试。"""
 import math
 import os

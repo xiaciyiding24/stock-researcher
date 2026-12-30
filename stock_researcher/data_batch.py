@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Callable, Dict, Iterable, List, TypeVar
+from typing import Callable, Dict, Iterable, TypeVar
 
 T = TypeVar("T")
 
@@ -70,25 +70,4 @@ def fetch_batch_concurrent(
                 # 单个失败不影响整体，跳过
                 continue
 
-    return results
-
-
-def fetch_batch_sequential(
-    fetch_fn: Callable[..., T],
-    codes: Iterable[str],
-    sleep_between: float = 0.2,
-    **fetch_kwargs,
-) -> Dict[str, T]:
-    """
-    顺序批量获取（保留作为 fallback / 调试用）。
-    """
-    results: Dict[str, T] = {}
-    for code in codes:
-        code = str(code)
-        try:
-            results[code] = fetch_fn(code, **fetch_kwargs)
-        except Exception:
-            continue
-        if sleep_between > 0:
-            time.sleep(sleep_between)
     return results

@@ -3,7 +3,7 @@
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -234,12 +234,13 @@ def test_client_id_validation_and_profile_event_separation(tmp_path, monkeypatch
     assert save_profile(profile)
     before = profile_path("client_1").read_bytes()
     behavior = UserBehaviorTracker(tmp_path)
-    behavior.record_event("client_1", "query", {"code": "600519"})
+    event = behavior.record_event("client_1", "query", {"code": "600519"})
     behavior.record_event("client_1", "alert_handled", {"response_seconds": 10})
     behavior.record_event("client_1", "portfolio_adjustment", {"amount": -100})
     assert profile_path("client_1").read_bytes() == before
     assert load_profile("client_1").risk_preference == "保守"
-    metrics = behavior.get_behavior_metrics("client_1", now=datetime(2026, 12, 23, 23, 59))
+    latest = datetime.strptime(event["timestamp"], "%Y-%m-%d %H:%M:%S")
+    metrics = behavior.get_behavior_metrics("client_1", now=latest + timedelta(seconds=1))
     assert metrics["total_events"] == 3
     assert metrics["event_counts"]["query"] == 1
     assert metrics["alert_handling"]["average_response_seconds"] == 10
@@ -290,3 +291,57 @@ def test_analyzer_no_history_reports_unavailable_and_rejects_traversal(tmp_path)
     assert snapshot.risk_metrics["annualized_volatility_pct"] is None
     assert snapshot.risk_metrics["beta"] is None
     assert analyzer.analyze("../client_1") is None
+
+
+# ── v17.1 闭环诚实化回归 ──
+def test_brier_aligns_with_event_threshold():
+    rec = PredictionRecord(
+        pred_id="t1", target_type="stock", code="600000", horizon="5d",
+        source_model="case_knn_purged_v16", predicted_direction="bullish",
+        predicted_pct=0.8, confidence=0.6, timestamp="2026-01-01 00:00:00",
+        event_threshold=0.5,
+    )
+    # actual 0.3 < 阈值 0.5 → 方向事件未发生，Brier=(0.6-0)^2
+    assert PredictionTracker._brier(rec, 0.3) == pytest.approx(0.36, abs=1e-6)
+    # actual 0.8 > 阈值 0.5 → 事件发生，Brier=(0.6-1)^2
+    assert PredictionTracker._brier(rec, 0.8) == pytest.approx(0.16, abs=1e-6)
+    # 无阈值（旧记录）退回收益符号：actual 0.3>0 → 事件发生
+    rec.event_threshold = None
+    assert PredictionTracker._brier(rec, 0.3) == pytest.approx(0.16, abs=1e-6)
+
+
+def test_resolved_pairs_filters_by_model(tmp_path):
+    tr = PredictionTracker(file_path=str(tmp_path / "pred.jsonl"))
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = [("case_knn_purged_v16", True), ("rule_v1100", False), ("case_knn_purged_v16", False)]
+    for i, (model, hit) in enumerate(rows):
+        tr.log(PredictionRecord(
+            pred_id=f"p{i}", target_type="stock", code="600000", horizon="5d",
+            source_model=model, predicted_direction="bullish", predicted_pct=0.5,
+            confidence=0.6, timestamp=now, status="resolved", hit=hit,
+        ))
+    assert len(tr.resolved_pairs(horizon="5d")) == 3
+    assert len(tr.resolved_pairs(horizon="5d", model="case_knn")) == 2
+    assert len(tr.resolved_pairs(horizon="5d", model="rule_v1100")) == 1
+
+
+def test_runner_maps_model_reliability_to_fusion_dimensions():
+    from stock_researcher.evolution_evolution_runner import EvolutionRunner
+    from stock_researcher.fusion_multi_horizon_forecaster import DEFAULT_HORIZON_WEIGHTS
+    prop = {"model_weights": {"case_knn_purged_v16": 0.7, "technical": 0.3}}
+    out = EvolutionRunner._to_fusion_format(prop)
+    defw = DEFAULT_HORIZON_WEIGHTS["1M"]
+    neww = out["1M"]
+    # 不再 no-op：高可靠模型映射的维度权重上升，低可靠的下降
+    assert neww["quant_factor"] > defw["quant_factor"]
+    assert neww["technical"] < defw["technical"]
+    assert abs(sum(neww.values()) - 1.0) < 0.02
+
+
+def test_runner_run_propose_does_not_raise_nameerror():
+    # 回归：EvolutionRunner.__init__ 旧版漏导入 PredictionTracker，run() 从未可用（零生产调用方）。
+    from stock_researcher.evolution_evolution_runner import EvolutionRunner
+    out = EvolutionRunner().run("propose")
+    assert isinstance(out, dict)
+    assert "resolved_predictions" in out and "proposal" in out
+    assert out["applied"] is False  # propose 只建议，不改权重

@@ -30,7 +30,7 @@ import json
 import math
 import urllib.request
 from typing import Dict, List, Optional
-from stock_researcher.data_cache import TTL_FINANCIAL_SNAPSHOT, cached
+from stock_researcher.data_cache import cached
 
 # A 股股权风险溢价（学术研究 + 历史中位数）
 # 参考: 麻省理工 D&P 2023 中国 ERP 估算 6.4%；国内学者普遍 5-7%

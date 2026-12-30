@@ -166,8 +166,3 @@ class MacroSeries:
                 out[ind] = MacroSeriesResult(indicator=ind, note="获取失败")
             time.sleep(0.3)
         return out
-
-
-def fetch_macro_series(indicator: str, periods: int = 24) -> MacroSeriesResult:
-    """便捷函数：宏观时间序列。"""
-    return MacroSeries().fetch_series(indicator, periods)

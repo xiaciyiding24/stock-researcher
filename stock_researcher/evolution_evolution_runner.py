@@ -20,36 +20,6 @@ sys.path.insert(0, str(SKILL_DIR / "scripts"))
 # ────────────────────────────────────────────────────────────
 # feedback_store
 # ────────────────────────────────────────────────────────────
-class FeedbackStore:
-    def __init__(self):
-        self._file = EVO_DIR / "feedback.jsonl"
-
-    def submit(self, prediction_id: str, action: str, comment: str = "") -> bool:
-        """action: like/dislike/adopted/rejected"""
-        try:
-            entry = {
-                "prediction_id": prediction_id,
-                "action": action,
-                "comment": comment,
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            with open(self._file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            return True
-        except Exception:
-            return False
-
-    def get_all(self, limit: int = 100) -> List[Dict]:
-        entries = []
-        if not self._file.exists():
-            return entries
-        with open(self._file, "r", encoding="utf-8") as f:
-            for line in f.readlines()[-limit:]:
-                try:
-                    entries.append(json.loads(line.strip()))
-                except Exception:
-                    pass
-        return entries
 
 
 # ────────────────────────────────────────────────────────────
@@ -139,8 +109,6 @@ class AuditLog:
         return entries
 
 
-def get_audit_log(n: int = 20) -> List[Dict]:
-    return AuditLog().tail(n)
 
 
 # ────────────────────────────────────────────────────────────
@@ -150,6 +118,8 @@ class EvolutionRunner:
     """定期进化例行（半自动：建议 → 审计 → 待确认）"""
 
     def __init__(self):
+        # PredictionTracker 定义在 evolution_prediction_tracker，旧版漏导入导致 run() 从未可用（零生产调用方）。
+        from stock_researcher.evolution_prediction_tracker import PredictionTracker
         self.tracker = PredictionTracker()
         self.optimizer = WeightOptimizer()
         self.audit = AuditLog()
@@ -204,26 +174,57 @@ class EvolutionRunner:
 
     @staticmethod
     def _to_fusion_format(proposal: Dict) -> Dict:
-        """将 flat model_weights 扩展为融合层兼容的 {horizon: {dimension: weight}} 格式。
+        """将模型层可靠性权重映射为融合层 {horizon: {dimension: weight}} 格式。
 
-        策略：以默认 horizon weights 为模板，用 model_weights 中的维度相对权重等比缩放各周期内该维度的权重，
-        缺失维度保持默认值。"""
+        修复：旧版直接用 source_model 键查融合维度名（模型名≠维度名）导致缩放恒为 1.0、
+        权重原样返回（no-op）。现显式把模型名映射到融合维度，再按相对可靠性等比缩放。"""
         from stock_researcher.fusion_multi_horizon_forecaster import DEFAULT_HORIZON_WEIGHTS
         model_weights = proposal.get("model_weights", {})
         if not model_weights:
             return DEFAULT_HORIZON_WEIGHTS
 
-        # model_weights 的维度名与融合维度名相同，但权重反映相对重要性
-        # 缩放逻辑：对于每个维度 d，new_weight[h][d] = default[h][d] * (model_weights[d] / avg_model_weight)
-        avg_mw = sum(model_weights.values()) / len(model_weights) if model_weights else 1.0
+        # 模型名（source_model/method）→ 融合维度名 的显式别名映射（顺序敏感，具体在前）。
+        aliases = (
+            ("money_flow", "money_flow"), ("fund_flow", "money_flow"), ("flow", "money_flow"),
+            ("broker", "broker"), ("analyst", "broker"),
+            ("valuation", "valuation"), ("fundamental", "valuation"),
+            ("policy", "policy"), ("macro", "macro"),
+            ("news", "news"), ("sentiment", "news"),
+            ("quant_factor", "quant_factor"), ("case_knn", "quant_factor"),
+            ("empirical_knn", "quant_factor"), ("pattern", "quant_factor"),
+            ("ml", "quant_factor"), ("factor", "quant_factor"),
+            ("quant_vol", "quant_vol"), ("garch", "quant_vol"), ("vol", "quant_vol"),
+            ("technical", "technical"), ("trend", "technical"), ("momentum", "technical"),
+        )
+
+        def to_dim(model: str):
+            m = str(model).lower()
+            for key, dim in aliases:
+                if key in m:
+                    return dim
+            return None
+
+        # 把模型可靠性权重聚合到维度（多个模型映射到同一维度时求和）。
+        dim_weights: Dict[str, float] = {}
+        for model, w in model_weights.items():
+            dim = to_dim(model)
+            if dim is None:
+                continue
+            try:
+                dim_weights[dim] = dim_weights.get(dim, 0.0) + float(w)
+            except (TypeError, ValueError):
+                continue
+        if not dim_weights:
+            return DEFAULT_HORIZON_WEIGHTS
+
+        avg_dw = sum(dim_weights.values()) / len(dim_weights)
         result = {}
-        for horizon, dim_weights in DEFAULT_HORIZON_WEIGHTS.items():
+        for horizon, dw_map in DEFAULT_HORIZON_WEIGHTS.items():
             result[horizon] = {}
-            for dim, dw in dim_weights.items():
-                mw = model_weights.get(dim, avg_mw)
-                scale = mw / avg_mw if avg_mw > 0 else 1.0
+            for dim, dw in dw_map.items():
+                mw = dim_weights.get(dim, avg_dw)
+                scale = mw / avg_dw if avg_dw > 0 else 1.0
                 result[horizon][dim] = round(dw * max(0.3, min(3.0, scale)), 4)
-            # 按周期内重新归一化
             total = sum(result[horizon].values())
             if total > 0:
                 result[horizon] = {k: round(v / total, 4) for k, v in result[horizon].items()}

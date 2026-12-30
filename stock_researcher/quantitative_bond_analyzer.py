@@ -15,7 +15,6 @@
                      maturity_years=6, price=110.0)
 """
 
-import math
 from typing import Dict, List, Optional
 
 

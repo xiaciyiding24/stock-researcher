@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 Research Intelligence Hub — 统一研究编排与可审计报告。
 
 流程：数据获取/摄入 → 归一化与质量标记 → 技术/资金/基本面/新闻/基金/期货因子
@@ -6,18 +6,16 @@
 """
 from __future__ import annotations
 
-import json
 import math
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from stock_researcher.asset_profiles import apply_guardrails_to_many, profile_to_dict
 from stock_researcher.constants import VERSION as APP_VERSION
 from stock_researcher.research_analysis import (
-    AnalysisBundle, EmpiricalForecastEngine, ResearchAnalyzer, build_scenarios,
-    compute_technical_metrics,
-)
+    AnalysisBundle, EmpiricalForecastEngine, ResearchAnalyzer, build_scenarios
+    )
 from stock_researcher.research_case_forecasting import CaseBasedForecastEngine, CaseLibrary
 from stock_researcher.research_contracts import (
     DISCLAIMER, SCHEMA_VERSION, AssetAnalysis, DataQualityReport, EvidenceLedger,
@@ -26,8 +24,8 @@ from stock_researcher.research_contracts import (
     safe_float,
 )
 from stock_researcher.research_data import (
-    CollectedData, DataAccessError, Dataset, DatasetLoader, LiveDataProvider,
-    infer_market,
+    CollectedData, Dataset, DatasetLoader, LiveDataProvider,
+    infer_market
 )
 
 
@@ -37,6 +35,7 @@ def _merge_bundles(bundles: Sequence[AnalysisBundle]) -> AnalysisBundle:
     specialized: Dict[str, Any] = {}
     quality_rank = {"actual": 4, "derived": 3, "estimated": 2, "unavailable": 1, "insufficient": 0}
     quality = "insufficient"
+    contributing_quality = None
     for bundle in bundles:
         if not bundle:
             continue
@@ -46,8 +45,13 @@ def _merge_bundles(bundles: Sequence[AnalysisBundle]) -> AnalysisBundle:
         conflicts.extend(bundle.conflicts)
         metrics.update(bundle.metrics)
         specialized.update(bundle.specialized)
-        if quality_rank.get(bundle.quality, 0) > quality_rank.get(quality, 0):
-            quality = bundle.quality
+        # 铁律：综合质量取贡献内容的短板，而非最高档——一个 actual 不能掩盖其余 estimated。
+        if bundle.factors or bundle.specialized:
+            rank = quality_rank.get(bundle.quality, 0)
+            if contributing_quality is None or rank < quality_rank.get(contributing_quality, 0):
+                contributing_quality = bundle.quality
+    if contributing_quality is not None:
+        quality = contributing_quality
     score, confidence = ResearchAnalyzer.weighted_score(factors)
     return AnalysisBundle(score=score, confidence=confidence, factors=factors,
                           metrics=metrics, warnings=_unique(warnings),
@@ -194,7 +198,7 @@ class ResearchHub:
                     published_at=item.get("published_at", ""),
                     url=item.get("url", ""),
                 ))
-        forecasts = self._forecast(data.history, symbol, data.asset_type, regime)
+        forecasts = self._forecast(data, symbol, regime)
         price = self._current_price(data)
         scenarios = build_scenarios(forecasts, price)
         quality = self._data_quality(data, combined, include_news=include_news,
@@ -223,23 +227,35 @@ class ResearchHub:
                 report.behavior_insights = {"status": "error", "error": str(exc)[:160]}
         return report
 
-    def _forecast(self, history: Optional[PriceSeries], symbol: str = "",
-                  asset_type: str = "stock", regime: str = "unknown") -> List[ForecastDistribution]:
+    def _forecast(self, data: CollectedData, symbol: str = "",
+                  regime: str = "unknown") -> List[ForecastDistribution]:
+        history = data.history
         prices = list(history.closes) if history else []
         try:
             if isinstance(self.forecaster, CaseBasedForecastEngine):
-                return self.forecaster.forecast_multi(
+                forecasts = self.forecaster.forecast_multi(
                     prices, dates=list(history.dates) if history else [],
-                    symbol=symbol, asset_type=asset_type, regime=regime,
+                    symbol=symbol, asset_type=data.asset_type, regime=regime,
                     volumes=list(history.volumes) if history else [],
                 )
-            return self.forecaster.forecast_multi(prices)
+            else:
+                try:
+                    forecasts = self.forecaster.forecast_multi(
+                        prices, dates=list(history.dates) if history else [],
+                        asset_type=data.asset_type,
+                    )
+                except TypeError:
+                    forecasts = self.forecaster.forecast_multi(prices)
         except Exception as exc:
-            return [ForecastDistribution(
+            forecasts = [ForecastDistribution(
                 horizon=label, horizon_days=days, quality="insufficient",
                 abstain=True, confidence=0.0,
                 warnings=[f"预测引擎异常: {str(exc)[:160]}"],
             ) for label, days in self.forecaster.horizons]
+        return apply_guardrails_to_many(
+            forecasts, data.asset_type, history=history,
+            fund_snapshot=data.fund_snapshot, futures_curve=data.futures_curve,
+        )
 
     @staticmethod
     def _current_price(data: CollectedData) -> Optional[float]:
@@ -386,6 +402,17 @@ class ResearchHub:
             overall_conf = combined.confidence * 0.80 + quality.score * 0.20
         overall_score = round(clamp(overall_score, -100, 100), 1)
         overall_conf = round(clamp(overall_conf, 0.0, 0.95), 3)
+        # 跨周期一致性：相邻周期方向矛盾时标记分歧并下调置信（不装一致）。
+        divergence_note = ""
+        by_h = {f.horizon: f for f in usable}
+        for short_h, long_h in (("1d", "5d"), ("5d", "1M"), ("1M", "3M")):
+            fs, fl = by_h.get(short_h), by_h.get(long_h)
+            if (fs and fl and fs.direction != "neutral" and fl.direction != "neutral"
+                    and fs.direction != fl.direction):
+                divergence_note = (f"跨周期方向分歧：{short_h} {fs.direction} 而 {long_h} {fl.direction}，"
+                                   "短期与中期信号不一致，置信度已下调")
+                overall_conf = round(overall_conf * 0.85, 3)
+                break
         if quality.status == "insufficient":
             overall_conf = min(overall_conf, 0.20)
         elif quality.status == "estimated":
@@ -435,10 +462,17 @@ class ResearchHub:
                                  f"震荡 {chosen_forecast.probability_flat:.0%}，下跌 {chosen_forecast.probability_down:.0%}，"
                                  f"中位收益 {chosen_forecast.median_return_pct:+.2f}%，90%区间 {interval}。")
         direction_cn = {"bullish": "偏多", "bearish": "偏空", "neutral": "中性"}.get(direction, direction)
-        summary_parts = [f"{name}（{symbol}）综合评分 {overall_score:+.1f}/100，方向{direction_cn}，置信度 {overall_conf:.0%}。"]
-        if support:
+        insufficient_data = quality.status == "insufficient"
+        if insufficient_data:
+            summary_parts = [
+                f"{name}（{symbol}）数据不足（quality=insufficient，完整度 {quality.completeness:.0%}），"
+                "暂不形成方向性结论与有效综合评分。"
+            ]
+        else:
+            summary_parts = [f"{name}（{symbol}）综合评分 {overall_score:+.1f}/100，方向{direction_cn}，置信度 {overall_conf:.0%}。"]
+        if support and not insufficient_data:
             summary_parts.append("主要支撑：" + "；".join(support[:2]) + "。")
-        if drag:
+        if drag and not insufficient_data:
             summary_parts.append("主要拖累：" + "；".join(drag[:2]) + "。")
         if forecast_text:
             summary_parts.append(forecast_text)
@@ -446,7 +480,7 @@ class ResearchHub:
                              f"来源 {', '.join(quality.sources[:5]) or '—'}。")
         executive_summary = " ".join(summary_parts)
         conclusions: List[str] = []
-        if top_factors:
+        if top_factors and not insufficient_data:
             conclusions.append("核心因子：" + "；".join(
                 f"{f.name}={f.score:+.0f}" for f in top_factors[:3]))
         if chosen_forecast:
@@ -459,6 +493,7 @@ class ResearchHub:
                 skill_text = (f"样本外技能 {chosen_forecast.skill_score:+.3f}，"
                               f"方向准确率 {validation.get('direction_accuracy', 0):.0%}，"
                               f"区间覆盖率 {validation.get('interval_coverage', 0):.0%}"
+                              f"（展宽前 {validation.get('interval_coverage_raw', 0):.0%}）"
                               if chosen_forecast.skill_score is not None else "样本外验证不足")
                 conclusions.append(
                     f"概率预测：{chosen_forecast.horizon} 上涨 {chosen_forecast.probability_up:.0%}、"
@@ -485,6 +520,8 @@ class ResearchHub:
             risks.append("数据覆盖不足，报告置信度已下调，不应据此做集中决策")
 
         counterpoints = list(combined.conflicts)
+        if divergence_note:
+            counterpoints.append(divergence_note)
         news_summary = (news_bundle.specialized.get("summary", {})
                         if news_bundle and news_bundle.specialized else {})
         if direction == "bullish" and news_summary:
@@ -509,12 +546,13 @@ class ResearchHub:
             "样本外采用扩展窗口、目标窗口剔除与 embargo，报告 Brier 技能、分折叠稳定性、"
             "方向准确率、幅度误差和区间覆盖率；样本不足、技能为负或不稳定时弃权。",
             "新闻：标题/正文去重、来源可信度分层、事件类型与方向抽取、时间衰减；不把情绪直接等同于收益。",
-            "情景：熊/基准/牛分别取分布 p05/p50/p95，概率 20%/60%/20% 表示情景覆盖权重，不是方向胜率。",
+            "情景：熊/基准/牛分别取分布 p05/p50/p95，概率来自预测分布的方向概率（下跌/震荡/上涨），非固定先验。",
             "证据链：每条行情、财务、资金、新闻与因子均带来源、时间、质量、原文/数值摘要。",
             f"耗时约 {(time.monotonic() - started):.2f} 秒；本报告不使用未来数据构造特征。",
         ]
         warnings = _unique(list(quality.warnings) + list(combined.warnings)
-                           + [w for f in forecasts for w in f.warnings] + list(data.errors))
+                           + [w for f in forecasts for w in f.warnings] + list(data.errors)
+                           + list(profile_to_dict(data.asset_type).get("data_notes", [])))
         report = ResearchReport(
             schema_version=SCHEMA_VERSION, run_id=make_run_id("research"),
             generated_at=now_iso(), symbol=symbol, asset_type=data.asset_type,
@@ -529,6 +567,17 @@ class ResearchHub:
             risks=_unique(risks)[:10], counterpoints=_unique(counterpoints)[:8],
             methodology=methodology, warnings=warnings[:20],
             prediction_playbook=[dict(f.playbook) for f in forecasts if f.playbook],
+            asset_profile=profile_to_dict(data.asset_type),
+            forecast_conventions={
+                "time_basis": "trading_days",
+                "horizons": [{"horizon": f.horizon, "horizon_days": f.horizon_days,
+                              "time_range": f.time_range} for f in forecasts],
+                "interval_level": 0.90,
+                "interval_label": "P05–P95 经验预测区间",
+                "confidence_definition": "由条件样本量、有效样本量、样本外技能、分折稳定性与区间宽度合成；不等于上涨概率或收益保证",
+                "abstention_policy": "样本不足、校准不佳、跨周期不稳定或资产期限约束不满足时弃权，不输出占位概率",
+                "disclaimer": DISCLAIMER,
+            },
             disclaimer=DISCLAIMER,
         )
         return report

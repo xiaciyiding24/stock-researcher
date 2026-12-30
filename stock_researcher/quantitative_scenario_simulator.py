@@ -24,8 +24,9 @@ from __future__ import annotations
 import logging
 import math
 import random
+import zlib
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -84,18 +85,6 @@ def detect_market_regime_from_history(prices: list, window: int = 60) -> str:
         return "震荡市"
 
 
-def _gbm_params(prices: list, window: int = 60) -> Tuple[float, float]:
-    """计算几何布朗运动参数（μ, σ）。"""
-    if len(prices) < window + 1:
-        return 0.0, 0.20
-    recent = prices[-window:]
-    returns = [(recent[i] - recent[i - 1]) / recent[i - 1] for i in range(1, len(recent))]
-    if not returns:
-        return 0.0, 0.20
-    mu = sum(returns) / len(returns)
-    var = sum((r - mu) ** 2 for r in returns) / len(returns)
-    sigma = math.sqrt(var)
-    return mu, sigma
 
 
 def _std_normal(rng) -> float:
@@ -213,7 +202,7 @@ class ScenarioSimulator:
             sigma=params["sigma"],
             horizon_days=horizon_days,
             n_simulations=self.n_simulations,
-            seed=self.seed + hash(scenario) % 10000,
+            seed=self.seed + zlib.crc32(scenario.encode("utf-8")) % 10000,
             distribution=self.distribution,
             use_jumps=self.use_jumps,
             lambda_jump=self.lambda_jump,

@@ -17,9 +17,8 @@ from __future__ import annotations
 
 import json
 import ssl
-import time
 import urllib.request
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 try:
     from stock_researcher.data_cache import cached
@@ -103,8 +102,3 @@ class IndexConstituents:
     def provide(self, code: str) -> List[str]:
         """作为 constituents_provider 回调的兼容签名（market_internals 用）。"""
         return self.get(code)
-
-
-def get_index_constituents(code: str) -> List[str]:
-    """便捷函数：指数成分股。"""
-    return IndexConstituents().get(code)

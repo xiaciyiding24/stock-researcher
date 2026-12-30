@@ -14,7 +14,7 @@ import json
 import ssl
 import time
 import urllib.request
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from stock_researcher.data_errors import safe_float, make_result
 

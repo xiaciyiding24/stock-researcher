@@ -139,66 +139,6 @@ HK_SPECIFIC_NEGATIVE = [
 # ═══════════════════════════════════════════════════════════════
 # 工具函数
 # ═══════════════════════════════════════════════════════════════
-def calc_text_sentiment(text: str, market: str = "cn") -> float:
-    """
-    计算文本的情感分数。
-
-    Args:
-        text: 待分析的文本
-        market: 市场 (cn/hk/us)，决定使用哪套关键词
-
-    Returns:
-        float: -3 到 +3 的情感分数
-    """
-    text_lower = text.lower()
-
-    if market == "us":
-        pos_kw, neg_kw = EN_POSITIVE_KEYWORDS, EN_NEGATIVE_KEYWORDS
-        strong_pos, strong_neg = EN_STRONG_POSITIVE, EN_STRONG_NEGATIVE
-    elif market == "hk":
-        pos_kw = CN_POSITIVE_KEYWORDS + HK_SPECIFIC_POSITIVE
-        neg_kw = CN_NEGATIVE_KEYWORDS + HK_SPECIFIC_NEGATIVE
-        strong_pos = CN_STRONG_POSITIVE
-        strong_neg = CN_STRONG_NEGATIVE
-    else:
-        pos_kw = CN_POSITIVE_KEYWORDS
-        neg_kw = CN_NEGATIVE_KEYWORDS
-        strong_pos = CN_STRONG_POSITIVE
-        strong_neg = CN_STRONG_NEGATIVE
-
-    score = 0.0
-
-    for kw in strong_pos:
-        if kw in text_lower:
-            score += 1.0
-    for kw in pos_kw:
-        if kw in text_lower:
-            score += 0.5
-    for kw in strong_neg:
-        if kw in text_lower:
-            score -= 1.0
-    for kw in neg_kw:
-        if kw in text_lower:
-            score -= 0.5
-
-    return max(-3.0, min(3.0, score))
-
-
-def classify_sentiment(score: float) -> str:
-    """
-    将情感分数分类。
-
-    Args:
-        score: -3 到 +3 的情感分数
-
-    Returns:
-        "positive" | "neutral" | "negative"
-    """
-    if score > 0.5:
-        return "positive"
-    elif score < -0.5:
-        return "negative"
-    return "neutral"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -492,17 +432,6 @@ def news_score(news_items: List[Dict]) -> float:
     return round(max(-100.0, min(100.0, score)), 1)
 
 
-def main_news_impact():
-    """简单自测"""
-    items = [
-        {"title": "贵州茅台前三季度净利润同比增长19%，超市场预期", "summary": "公司公告"},
-        {"title": "某公司遭证监会立案调查，涉嫌财务造假", "summary": "监管动态"},
-        {"title": "行业动态：白酒批价稳定", "summary": ""},
-    ]
-    for a in analyze_news_impact(items):
-        print(a["direction"], a["strength"], a["category"], a["title"][:30])
-    print("good:", [g["title"][:20] for g in summarize_good_news(items)])
-    print("score:", news_score(items))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -863,42 +792,6 @@ class UsNewsSentiment:
         }
 
 
-def get_vix_sentiment() -> Dict:
-    """
-    从 VIX 指数推断市场恐慌程度。
-
-    VIX < 15: 极度乐观
-    VIX 15-20: 乐观
-    VIX 20-25: 中性
-    VIX 25-30: 恐慌
-    VIX > 30: 极度恐慌
-    """
-    try:
-        import urllib.request, ssl, re
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        url = "https://qt.gtimg.cn/q=usVIX"
-        headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
-        req = urllib.request.Request(url, headers=headers)
-        raw = urllib.request.urlopen(req, timeout=8, context=ctx).read().decode("gbk")
-        fields = raw.split("~")
-        vix = float(fields[3]) if len(fields) > 3 else 20
-
-        if vix < 15:
-            label, score = "极度乐观", 80
-        elif vix < 20:
-            label, score = "乐观", 60
-        elif vix < 25:
-            label, score = "中性", 40
-        elif vix < 30:
-            label, score = "恐慌", 20
-        else:
-            label, score = "极度恐慌", 5
-
-        return {"vix": vix, "fear_greed": score, "label": label}
-    except Exception:
-        return {"vix": None, "fear_greed": 50, "label": "未知"}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -926,7 +819,7 @@ from collections import Counter
 
 # 尝试导入crawl_utils
 try:
-    from crawl_utils import safe_request, detect_encoding
+    from crawl_utils import safe_request
     HAS_CRAWL_UTILS = True
 except ImportError:
     HAS_CRAWL_UTILS = False
@@ -1415,153 +1308,6 @@ class SentimentForumCrawler:
             json.dump(history, f, ensure_ascii=False, indent=2)
 
 
-class SentimentAlert:
-    """
-    情绪告警系统
-
-    功能：
-    1. 检测极度悲观/乐观情绪
-    2. 情绪突变预警
-    3. 生成操作建议
-    """
-
-    def __init__(self, crawler: SentimentForumCrawler = None):
-        self.crawler = crawler or SentimentForumCrawler()
-
-    def check_alerts(self, code: str) -> List[Dict]:
-        """
-        检查是否触发告警
-
-        Returns:
-            List[Dict]: 告警列表
-        """
-        sentiment = self.crawler.analyze_stock_sentiment(code)
-        alerts = []
-
-        bullish_ratio = sentiment["combined"]["bullish_ratio"]
-        score = sentiment["combined"]["sentiment_score"]
-
-        # 极度乐观告警
-        if bullish_ratio >= 85:
-            alerts.append({
-                "type": "EXTREME_BULLISH",
-                "level": "warning",
-                "message": f"股吧情绪极度乐观({bullish_ratio:.0f}%)，警惕短期回调风险",
-                "suggestion": "注意分批减仓，锁定利润"
-            })
-
-        # 极度悲观告警
-        if bullish_ratio <= 15:
-            alerts.append({
-                "type": "EXTREME_BEARISH",
-                "level": "warning",
-                "message": f"股吧情绪极度悲观({bullish_ratio:.0f}%)，可能存在超跌机会",
-                "suggestion": "可关注超跌优质股，但需谨慎加仓"
-            })
-
-        # 情绪突变预警
-        history = self.crawler.get_recent_sentiment_trend(code, days=7)
-        if len(history) >= 2:
-            recent = history[-1]
-            prev = history[-2]
-            change = recent["bullish_ratio"] - prev["bullish_ratio"]
-
-            if change >= 20:
-                alerts.append({
-                    "type": "SENTIMENT_SPIKE",
-                    "level": "info",
-                    "message": f"情绪大幅转暖(+{change:.0f}%)，市场关注度提升",
-                    "suggestion": "可适当关注，但勿追高"
-                })
-            elif change <= -20:
-                alerts.append({
-                    "type": "SENTIMENT_DROP",
-                    "level": "warning",
-                    "message": f"情绪大幅下降({change:.0f}%)，市场信心不足",
-                    "suggestion": "建议观望，控制仓位"
-                })
-
-        return alerts
-
-    def get_trading_suggestion(self, sentiment_data: Dict, tech_signal: str = "neutral") -> str:
-        """
-        综合情绪和技术信号生成操作建议
-
-        Args:
-            sentiment_data: 情绪数据
-            tech_signal: 技术信号（看多/中性/看空）
-
-        Returns:
-            str: 操作建议
-        """
-        bullish = sentiment_data["combined"]["bullish_ratio"]
-        score = sentiment_data["combined"]["sentiment_score"]
-
-        suggestions = []
-
-        # 情绪维度
-        if bullish >= 70:
-            suggestions.append("情绪面偏多，但需警惕")
-        elif bullish <= 30:
-            suggestions.append("情绪面偏冷，可能是机会")
-
-        # 技术维度
-        if tech_signal == "看多":
-            suggestions.append("技术面支持上涨")
-        elif tech_signal == "看空":
-            suggestions.append("技术面偏空，注意风险")
-
-        # 综合建议
-        if bullish >= 70 and tech_signal == "看多":
-            return "做多情绪+技术看多共振，可以考虑顺势操作，但需控制仓位"
-        elif bullish >= 70 and tech_signal == "看空":
-            return "情绪过热但技术背离，谨慎追高，建议观望"
-        elif bullish <= 30 and tech_signal == "看空":
-            return "情绪+技术双杀，不建议抄底，等待企稳信号"
-        elif bullish <= 30 and tech_signal == "看多":
-            return "技术面企稳但情绪低迷，可能存在价值机会，可小仓位试探"
-        else:
-            return "情绪面中性，等待更多信号"
-
-
-def main_forum_crawler():
-    """测试"""
-    print("=" * 60)
-    print("  股吧/雪球情绪爬虫 - 测试")
-    print("=" * 60)
-
-    crawler = SentimentForumCrawler()
-
-    # 测试代码
-    test_code = "600519"  # 贵州茅台
-
-    print(f"\n1. 分析 {test_code} 情绪...")
-
-    # 只爬取东方财富股吧（雪球需要登录）
-    guba_posts = crawler.fetch_eastmoney_guba(test_code, pages=2)
-    print(f"   东方财富股吧帖子: {len(guba_posts)}条")
-
-    # 情感分析
-    sentiment = crawler.analyze_sentiment(guba_posts)
-    print(f"   情感分析:")
-    print(f"   - 总帖子: {sentiment['total']}")
-    print(f"   - 偏多: {sentiment['positive']} 偏空: {sentiment['negative']} 中性: {sentiment['neutral']}")
-    print(f"   - 多头比例: {sentiment['bullish_ratio']:.1f}%")
-    print(f"   - 情绪标签: {sentiment['sentiment_label']}")
-
-    # 告警测试
-    print(f"\n2. 告警测试...")
-    # 模拟情绪数据
-    mock_sentiment = {
-        "combined": {
-            "bullish_ratio": 75,
-            "sentiment_score": 1.5,
-            "sentiment_label": "偏多"
-        }
-    }
-    alert = SentimentAlert(crawler)
-    suggestion = alert.get_trading_suggestion(mock_sentiment, "中性")
-    print(f"   建议: {suggestion}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2138,7 +1884,6 @@ class UnifiedSentimentEngine:
         if market == "us":
             # 使用 VIX 作为恐惧指标
             try:
-                from stock_researcher.research_macro_signals import fetch_global_index
                 vix_data = {"fear_greed": 50, "label": "中性", "indicators": {}}
                 return vix_data
             except Exception:

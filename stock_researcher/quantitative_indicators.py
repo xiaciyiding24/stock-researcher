@@ -14,7 +14,7 @@ Technical Indicators Module
 """
 
 import math
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Tuple
 from dataclasses import dataclass
 
 
@@ -67,7 +67,6 @@ class RollingWindow:
     @property
     def min(self) -> float:
         return min(self._data) if self._data else 0
-
 
 class MovingAverage:
     """移动平均基类"""
@@ -759,79 +758,3 @@ class QuantIndicators:
 # ============================================================
 # v3.1.0 增量 — 自适应 MACD / RSI
 # ============================================================
-
-def adaptive_macd(prices, atr_period=14, fast=None, slow=None, signal=None):
-    """根据 ATR 自适应调整 MACD 快慢参数 — 高波动股票自动放大窗口。"""
-    import numpy as _np
-    p = _np.array(prices, dtype=float)
-    if len(p) < atr_period + 26:
-        return None
-    # ATR
-    diffs = _np.abs(_np.diff(p))
-    atr = float(_np.mean(diffs[-atr_period:]))
-    # 波动率自放大
-    vol_ratio = atr / float(_np.mean(p[-atr_period:])) if _np.mean(p[-atr_period:]) > 0 else 0
-    scale = max(0.5, min(1.5, 1 + vol_ratio * 8))
-    fast = fast or int(round(12 * scale))
-    slow = slow or int(round(26 * scale))
-    signal_p = signal or int(round(9 * scale))
-    fast = max(5, fast)
-    slow = max(fast + 5, slow)
-    signal_p = max(5, signal_p)
-
-    def _ema(s, n):
-        k = 2 / (n + 1)
-        out = [s[0]]
-        for v in s[1:]:
-            out.append(v * k + out[-1] * (1 - k))
-        return out
-
-    ema_f = _ema(p.tolist(), fast)
-    ema_s = _ema(p.tolist(), slow)
-    # 先算 DIF 序列，再对 DIF 序列取 EMA 得 DEA
-    # （修复：原实现对标量 DIF 自我 EMA，DEA 恒等于 DIF，histogram 恒为 0）
-    dif_series = [f - s for f, s in zip(ema_f, ema_s)]
-    dea_series = _ema(dif_series, signal_p)
-    dif = dif_series[-1]
-    dea = dea_series[-1]
-    hist = 2 * (dif - dea)
-    return {
-        'DIF': round(dif, 4),
-        'DEA': round(dea, 4),
-        'histogram': round(hist, 4),
-        'fast': fast,
-        'slow': slow,
-        'signal': signal_p,
-        'atr': round(atr, 4),
-        'vol_scale': round(scale, 4),
-    }
-
-
-def adaptive_rsi(prices, base_period=14, vol_window=20):
-    """ATR 调整的 RSI — 波动率高时缩短周期，低波动时拉长。"""
-    import numpy as _np
-    p = _np.array(prices, dtype=float)
-    if len(p) < vol_window + 5:
-        return None
-    vol = float(_np.std(_np.diff(p[-vol_window:]) / p[-vol_window:][:-1]))
-    scale = 1.0 + vol * 6.0
-    period = max(5, int(round(base_period / scale)))
-    if len(p) < period + 1:
-        return None
-    gains, losses = [], []
-    for i in range(-period, 0):
-        diff = p[i] - p[i - 1]
-        gains.append(max(diff, 0))
-        losses.append(max(-diff, 0))
-    avg_g = sum(gains) / period
-    avg_l = sum(losses) / period
-    if avg_l == 0:
-        rsi = 100.0
-    else:
-        rs = avg_g / avg_l
-        rsi = 100 - 100 / (1 + rs)
-    return {
-        'rsi': round(rsi, 4),
-        'period': period,
-        'vol_scale': round(scale, 4),
-    }

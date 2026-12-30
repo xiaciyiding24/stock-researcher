@@ -20,7 +20,7 @@ Historical Pattern Predictor
 """
 
 import math
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 
 def _log_returns(prices: List[float]) -> List[float]:
@@ -119,8 +119,9 @@ class HistoricalPatternPredictor:
             return base
 
         query = rets[-self.window:]
-        # 候选窗口终点上限：为 forward horizon 留出空间，且不含 query 自身
-        end_limit = len(rets) - horizon
+        query_start = len(rets) - self.window
+        # 候选窗须在 query 窗开始之前结束（不重叠，防自相关泄漏），并为 forward horizon 留空间。
+        end_limit = min(len(rets) - horizon, query_start)
         scored = []
         for start in range(0, end_limit - self.window + 1):
             cand = rets[start:start + self.window]
@@ -137,7 +138,13 @@ class HistoricalPatternPredictor:
 
         # 相似度降序；同分按 start 升序保证确定性
         scored.sort(key=lambda t: (-t[0], t[1]))
-        top = scored[:self.top_k]
+        # 非极大抑制：彼此重叠（间隔<window）的候选窗只保留相似度最高者，避免相邻窗重复计分虚高置信。
+        suppressed = []
+        for cand in scored:
+            s = cand[1]
+            if all(abs(s - ts) >= self.window for _, ts, _ in suppressed):
+                suppressed.append(cand)
+        top = suppressed[:self.top_k]
 
         # 相似度加权平均 forward 收益
         weights = [max(c, 0.01) for c, _, _ in top]
@@ -149,7 +156,7 @@ class HistoricalPatternPredictor:
         p_high = _percentile(fwds, 0.75)
         prob_up = sum(1 for _, _, fp in top if fp > 0) / len(top) * 100
 
-        confidence = self._confidence(len(scored), top[0][0], prob_up, fwds)
+        confidence = self._confidence(len(suppressed), top[0][0], prob_up, fwds)
 
         base.update({
             "data_mode": "ok",
@@ -158,7 +165,7 @@ class HistoricalPatternPredictor:
             "p_high": round(p_high, 2),
             "prob_up": round(prob_up, 1),
             "confidence": confidence,
-            "n_matches": len(scored),
+            "n_matches": len(suppressed),
             "avg_similarity": round(sum(c for c, _, _ in top) / len(top), 3),
             "matches": [
                 {"start": s, "similarity": round(c, 3),

@@ -296,14 +296,20 @@ class TestCache(unittest.TestCase):
 class TestUnknownTaskType(unittest.TestCase):
     """测试未知任务类型。"""
 
-    def test_unknown_task_raises(self):
-        """未知任务类型应返回失败（format_prompt 抛 ValueError）。"""
+    def test_unknown_task_falls_back(self):
+        """v17.1：未知任务类型格式化失败 → 诚实降级到规则引擎（不再返回空失败）。
+
+        _format_prompt 仍抛 ValueError（test_v1100 直接调用断言保留），
+        但 analyze 捕获后走规则降级：success=True + is_fallback=True。
+        """
         from stock_researcher.ai_analysis_engine import AIAnalysisEngine, LLMConfig
         # 需要 api_key 才走 format_prompt 路径
         engine = AIAnalysisEngine(LLMConfig(api_key="sk-test"))
         result = engine.analyze("nonexistent_task", {}, use_cache=False)
-        self.assertFalse(result.success)
+        self.assertTrue(result.success)
+        self.assertTrue(result.is_fallback)
         self.assertIn("提示词", result.error)
+        self.assertIn("规则引擎版", result.content)
 
 
 class TestSelfCheck(unittest.TestCase):

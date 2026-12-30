@@ -9,13 +9,11 @@ Market Data Fetching
 import re
 import ssl
 import time
-import json
 import urllib.request
-from typing import List, Dict, Optional, Tuple
-from pathlib import Path
+from typing import List, Dict, Tuple
 
 from stock_researcher.data_market_classifier import MarketClassifier, TENCENT_FIELD_MAP
-from stock_researcher.data_errors import safe_float
+from stock_researcher.data_errors import is_retryable_error, safe_float
 
 # 尝试导入crawl_utils
 try:
@@ -27,7 +25,7 @@ except ImportError:
 
 def _retry_request(url: str, headers: dict = None, timeout: int = 8,
                    max_retries: int = 3, ctx: ssl.SSLContext = None) -> bytes:
-    """带重试和指数退避的网络请求"""
+    """带重试和指数退避的网络请求（不可重试错误立即抛出）"""
     headers = headers or {}
     last_err = None
     for attempt in range(max_retries):
@@ -37,6 +35,8 @@ def _retry_request(url: str, headers: dict = None, timeout: int = 8,
                 return resp.read()
         except Exception as e:
             last_err = e
+            if not is_retryable_error(e):
+                break
             if attempt < max_retries - 1:
                 wait = 2 ** attempt  # 1s, 2s, 4s
                 time.sleep(wait)

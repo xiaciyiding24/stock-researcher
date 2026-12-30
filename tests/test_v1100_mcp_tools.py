@@ -51,11 +51,11 @@ def _extract_function_signature(content: str, func_name: str) -> str:
 class TestMCPServerToolRegistry(unittest.TestCase):
     """MCP Server 工具注册测试。"""
 
-    def test_total_tools_is_27(self):
-        """MCP Server 应注册 27 个工具（v11.0 20 + v12.0 2 + v13.0 2 + v14.0 2 + v15.0 1）。"""
+    def test_total_tools_is_29(self):
+        """MCP Server 应注册 29 个工具（v15 27 + v17.2 分享 2）。"""
         content = _read_mcp_server_source()
         tools = _extract_tool_functions(content)
-        self.assertEqual(len(tools), 27, f"应注册 27 工具，实际 {len(tools)}: {tools}")
+        self.assertEqual(len(tools), 29, f"应注册 29 工具，实际 {len(tools)}: {tools}")
 
     def test_v14_research_loop_tools_registered(self):
         """v14.0 批量研究与报告差异两工具应在注册表里。"""

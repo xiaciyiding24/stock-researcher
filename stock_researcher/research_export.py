@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from stock_researcher.report_ir import IR_VERSION, ReportDocument, coerce_document
 

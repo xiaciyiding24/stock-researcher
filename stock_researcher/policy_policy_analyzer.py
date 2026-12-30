@@ -19,14 +19,13 @@
 """
 
 import json
-import re
 import ssl
 import urllib.request
 import urllib.error
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import List
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 
 
 @dataclass
@@ -432,12 +431,3 @@ class PolicyAnalyzer:
 
 
 # ── 便捷函数 ──
-
-def analyze_market_policy(market: str = "cn") -> dict:
-    """便捷函数：评估市场政策面"""
-    return PolicyAnalyzer().analyze_market_impact(market)
-
-
-def analyze_sector_policy(sector: str, market: str = "cn") -> dict:
-    """便捷函数：评估板块政策面"""
-    return PolicyAnalyzer().analyze_sector_impact(sector, market)

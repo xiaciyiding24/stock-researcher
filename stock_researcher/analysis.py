@@ -434,7 +434,6 @@ def quick_five_dim(code: str, market: str = "cn",
 # - 指数 (index)：大盘情绪 + 板块轮动 + 资金流入
 # """
 
-import math
 import random
 from typing import Dict, List, Optional, Any, Tuple
 
@@ -940,14 +939,17 @@ class TopDownReport:
         bench = BENCHMARK_INDEX.get(market, BENCHMARK_INDEX["cn"])
         res = TopDownResult(market=market, benchmark=bench)
 
-        # 1) 宏观体制
-        self._fill_regime(res, bench)
-        # 2) 轮动周期
-        self._fill_cycle(res, market)
-        # 3) 板块强度
-        self._fill_sectors(res, market, top_n)
-        # 4) 指数健康
-        self._fill_index_health(res, bench, market)
+        # 1)-4) 四层取数彼此独立，并发执行；各层自身失败均静默降级
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [
+                pool.submit(self._fill_regime, res, bench),
+                pool.submit(self._fill_cycle, res, market),
+                pool.submit(self._fill_sectors, res, market, top_n),
+                pool.submit(self._fill_index_health, res, bench, market),
+            ]
+            for f in futs:
+                f.result()
         # 5) 综合
         self._synthesize(res)
 
@@ -994,28 +996,40 @@ class TopDownReport:
     # ── 指数健康度 ──
     def _fill_index_health(self, res: TopDownResult, bench: str, market: str):
         health: Dict = {}
-        try:
-            from stock_researcher.index_analysis_volatility_regime import VolatilityRegimeAnalyzer
-            v = VolatilityRegimeAnalyzer().analyze(bench)
-            health["vol_regime"] = v.regime
-            health["vol_20d"] = v.realized_vol_20d
-            health["bull_friendly"] = v.bull_friendly
-        except Exception:
-            pass
-        try:
-            from stock_researcher.index_analysis_market_structure import MarketStructureAnalyzer
-            ms = MarketStructureAnalyzer().analyze(bench)
-            health["trend_structure"] = ms.trend_structure
-        except Exception:
-            pass
-        try:
-            from stock_researcher.index_analysis_index_valuation import IndexValuation
-            iv = IndexValuation().classify(bench, market=market)
-            health["valuation"] = iv.valuation_label
-            health["pe_percentile"] = iv.pe_percentile
-            res.valuation_label = iv.valuation_label
-        except Exception:
-            pass
+        def _vol():
+            try:
+                from stock_researcher.index_analysis_volatility_regime import VolatilityRegimeAnalyzer
+                v = VolatilityRegimeAnalyzer().analyze(bench)
+                return {"vol_regime": v.regime, "vol_20d": v.realized_vol_20d,
+                        "bull_friendly": v.bull_friendly}
+            except Exception:
+                return {}
+        def _structure():
+            try:
+                from stock_researcher.index_analysis_market_structure import MarketStructureAnalyzer
+                ms = MarketStructureAnalyzer().analyze(bench)
+                return {"trend_structure": ms.trend_structure}
+            except Exception:
+                return {}
+        def _valuation():
+            try:
+                from stock_researcher.index_analysis_index_valuation import IndexValuation
+                iv = IndexValuation().classify(bench, market=market)
+                return {"valuation": iv.valuation_label, "pe_percentile": iv.pe_percentile}
+            except Exception:
+                return {}
+        # 三项指数体检相互独立，并发取数后按固定顺序合并，结果与串行一致
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            fv = pool.submit(_vol)
+            fs = pool.submit(_structure)
+            fval = pool.submit(_valuation)
+            vol, structure, valuation = fv.result(), fs.result(), fval.result()
+        health.update(vol)
+        health.update(structure)
+        health.update(valuation)
+        if "valuation" in health:
+            res.valuation_label = health["valuation"]
         res.index_health = health
 
     # ── 综合研判 ──

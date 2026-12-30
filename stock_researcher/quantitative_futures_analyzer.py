@@ -22,7 +22,7 @@ Futures Quantitative Analysis
 """
 
 import math
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -374,19 +374,6 @@ class FuturesAnalyzer:
 
 # ── 便捷函数 ──
 
-def analyze_futures(symbol: str, prices: List[float],
-                    **kwargs) -> Dict:
-    """一步式期货分析。"""
-    fa = FuturesAnalyzer()
-    sig = fa.analyze_contract(symbol, prices, **kwargs)
-    return {
-        "symbol": sig.symbol, "direction": sig.direction,
-        "strength": sig.strength, "trend": sig.trend,
-        "volatility_regime": sig.volatility_regime,
-        "entry": sig.entry_price, "stop_loss": sig.stop_loss,
-        "target": sig.target_price, "risk_reward": sig.risk_reward,
-        "key_points": sig.key_points,
-    }
 
 
 if __name__ == "__main__":

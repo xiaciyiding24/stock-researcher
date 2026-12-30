@@ -36,7 +36,7 @@ import os
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -201,7 +201,7 @@ class ExternalMCPSession:
         resp = self._send("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "stock-researcher", "version": "17.0.0"},
+            "clientInfo": {"name": "stock-researcher", "version": "17.2.1"},
         }, timeout=timeout)
         if "error" in resp:
             return False
@@ -338,7 +338,7 @@ def self_check() -> Dict[str, Any]:
     bridge = get_bridge()
     cfg = load_external_mcp_config()
     return {
-        "version": "v17.0",
+        "version": "v17.2",
         "ExternalMCPBridge": "OK",
         "configured": cfg.get("configured", False),
         "enabled_by_env": cfg.get("enabled_by_env", False),

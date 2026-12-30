@@ -19,7 +19,7 @@ Commodities & Gold Quantitative Analysis
 """
 
 import math
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 from dataclasses import dataclass
 from datetime import datetime
 

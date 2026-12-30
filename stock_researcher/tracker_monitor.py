@@ -6,7 +6,7 @@ Stock Monitor
 """
 
 import time
-from typing import Dict, List, Optional
+from typing import Dict
 from datetime import datetime, date
 
 from stock_researcher.data_market import MarketData

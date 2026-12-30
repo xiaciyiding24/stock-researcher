@@ -25,7 +25,7 @@ prediction = predictor.predict(features_new)
 
 import math
 import warnings
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Tuple
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -33,7 +33,7 @@ import numpy as np
 try:
     from sklearn.ensemble import RandomForestClassifier
     from sklearn.model_selection import train_test_split
-    from sklearn.metrics import accuracy_score, classification_report
+    from sklearn.metrics import accuracy_score
     from sklearn.preprocessing import StandardScaler
     HAS_SKLEARN = True
 except ImportError:
@@ -391,18 +391,19 @@ class MLPredictor:
         # 处理 NaN/Inf
         X = np.nan_to_num(X, nan=0.0, posinf=1e6, neginf=-1e6)
 
-        # 标准化
-        X = self._scaler.fit_transform(X)
-
-        # 对齐标签
+        # 对齐标签（先对齐再划分）
         min_len = min(len(X), len(labels))
         X = X[:min_len]
         y = labels[:min_len]
 
-        # 划分训练/验证集
-        X_train, X_val, y_train, y_val = train_test_split(
+        # 划分训练/验证集（原始特征）
+        X_train_raw, X_val_raw, y_train, y_val = train_test_split(
             X, y, test_size=validation_split, random_state=42, shuffle=False
         )
+        # 标准化只在训练折上 fit，再变换验证折，避免验证集统计泄漏（前视）。
+        self._scaler.fit(X_train_raw)
+        X_train = self._scaler.transform(X_train_raw)
+        X_val = self._scaler.transform(X_val_raw)
 
         # 创建并训练模型
         self._model = self._create_model()
@@ -599,7 +600,6 @@ except ImportError:
     HAS_TSCV = False
 
 try:
-    from sklearn.calibration import CalibratedClassifierCV
     HAS_CALIBRATION = True
 except ImportError:
     HAS_CALIBRATION = False
@@ -636,7 +636,7 @@ class FeatureEngineerV2(FeatureEngineer):
 
 
 def train_with_time_cv(features_list, labels, n_splits=5,
-                       model_type='randomforest', random_state=42):
+                       model_type='randomforest', random_state=42, purge=0):
     """时序交叉验证训练 — 严格按时间顺序切分，避免未来信息泄露。
 
     Returns:
@@ -657,7 +657,8 @@ def train_with_time_cv(features_list, labels, n_splits=5,
     X, y = X[:min_len], y[:min_len]
 
     if HAS_TSCV and len(X) >= n_splits * 30:
-        cv = TimeSeriesSplit(n_splits=n_splits)
+        # gap=purge：训练折末尾与验证折之间留出 horizon 个样本，避免重叠标签窗泄漏。
+        cv = TimeSeriesSplit(n_splits=n_splits, gap=int(purge))
         splitter = cv.split(X)
     else:
         # Fallback: 简单滚动划分，避免越界
@@ -666,7 +667,7 @@ def train_with_time_cv(features_list, labels, n_splits=5,
         for k in range(n_splits):
             train_end = chunk * (k + 2)
             val_end = min(train_end + chunk, len(X))
-            tr = np.arange(0, train_end - chunk)
+            tr = np.arange(0, max(0, train_end - chunk - int(purge)))
             vr = np.arange(train_end, val_end)
             if len(tr) >= 30 and len(vr) >= 1:
                 folds.append((tr, vr))
@@ -736,17 +737,6 @@ def train_with_time_cv(features_list, labels, n_splits=5,
     }
 
 
-def calibrate_model(model, X_val, y_val, method='sigmoid'):
-    """概率校准 — Platt (sigmoid) 或 Isotonic。
-
-    Returns:
-        CalibratedClassifierCV 包装后的分类器。
-    """
-    if not HAS_CALIBRATION:
-        raise RuntimeError('scikit-learn 未安装，无法校准')
-    base = CalibratedClassifierCV(model, method=method, cv='prefit')
-    base.fit(X_val, y_val)
-    return base
 
 
 def predict_with_confidence(model, scaler, feature_names, raw_features,
@@ -826,8 +816,9 @@ class MultiHorizonMLPredictor:
     """多周期机器学习预测器 (v4.0.0)
 
     为每个预测周期(1d/3d/5d/1M/1Q)分别训练一个 RF/LightGBM 模型，
-    使用 FeatureEngineerV2(28 维特征) + train_with_time_cv(时序CV) +
-    calibrate_model(概率校准)，输出统一多周期预测。
+    使用 FeatureEngineerV2(28 维特征) + train_with_time_cv(时序CV，含 purge 防重叠泄漏)，
+    输出统一多周期预测。概率校准 calibrate_model 为可选工具，默认不自动应用
+    （需独立 held-out 验证集，避免在训练集上校准造成乐观偏差）。
 
     使用示例:
         mhp = MultiHorizonMLPredictor(model_type='randomforest')
@@ -870,7 +861,8 @@ class MultiHorizonMLPredictor:
         all_prices = []
         for i in range(60, len(ohlcv_list)):
             window = ohlcv_list[i - 60:i]
-            f = FeatureEngineerV2.extract_features(window, money_flow)
+            # 历史训练窗不注入“当前”资金流（无历史资金流可用），避免用今日资金流预测过去的前视泄漏。
+            f = FeatureEngineerV2.extract_features(window, None)
             if f:
                 all_features.append([f.get(name, 0) for name in feature_names])
                 all_prices.append(window[-1].get("close", 0))
@@ -901,6 +893,7 @@ class MultiHorizonMLPredictor:
                     labels,
                     n_splits=self.n_splits,
                     model_type=self.model_type,
+                    purge=horizon_days,
                 )
                 accuracy = train_res.get("accuracy_mean", 0.5)
 
@@ -922,8 +915,10 @@ class MultiHorizonMLPredictor:
                     "feature_importance": train_res.get("feature_importance", {}),
                 }
 
-                # 对最新样本预测
-                latest_features = dict(zip(feature_names, X[-1]))
+                # 对最新样本预测：窗口包含最新 bar（修复 off-by-one），资金流与训练一致置空。
+                latest_f = FeatureEngineerV2.extract_features(ohlcv_list[-60:], None)
+                latest_features = ({name: latest_f.get(name, 0) for name in feature_names}
+                                   if latest_f else dict(zip(feature_names, X[-1])))
                 pred = predict_with_confidence(
                     train_res["trained_model"],
                     train_res["scaler"],

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """v12.0 Research Intelligence Hub — 数据契约与摄入测试。"""
 import json
 import math

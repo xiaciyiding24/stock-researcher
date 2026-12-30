@@ -35,12 +35,10 @@ import hashlib
 import json
 import logging
 import os
-import re
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from typing import Any, Dict, List, Optional
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
@@ -181,12 +179,13 @@ def load_llm_config(settings_path: Optional[str] = None) -> LLMConfig:
     config.base_url = "https://api.deepseek.com"
     config.model = "deepseek-chat"
 
-    # 1) 先从 settings.json 读取基础配置
+    # 1) 先从 settings.json 读取基础配置（环境变量 STOCK_RESEARCHER_SETTINGS 优先指定路径，
+    #    不依赖任何硬编码绝对路径）。
+    settings_path = os.environ.get("STOCK_RESEARCHER_SETTINGS") or settings_path
     if settings_path is None:
         candidates = [
             "config/settings.json",
             "../config/settings.json",
-            "D:/claude 开发/skill of me/stock-researcher/config/settings.json",
         ]
         for p in candidates:
             if os.path.isfile(p):
@@ -876,12 +875,20 @@ class AIAnalysisEngine:
         try:
             prompt = self._format_prompt(task_type, context)
         except Exception as e:
-            return AnalysisResult(
+            # v17.1: 格式化失败也走规则降级（诚实标注 is_fallback），不再返回空失败。
+            fallback = self._fallback_template(task_type, context)
+            result = AnalysisResult(
                 task_type=task_type,
-                success=False,
-                error=f"格式化提示词失败: {e}",
+                success=True,
+                content=fallback,
+                is_fallback=True,
+                error=f"格式化提示词失败: {e}，已降级到规则引擎输出",
                 context=context,
             )
+            if use_cache:
+                with self._cache_lock:
+                    self._cache[cache_key] = result
+            return result
 
         # 调用 LLM
         start = time.monotonic()
@@ -920,21 +927,115 @@ class AIAnalysisEngine:
         return result
 
     def _fallback_template(self, task_type: str, context: Dict[str, Any]) -> str:
-        """LLM 不可用时的模板化输出。"""
+        """v17.1 规则降级：结构化三段（方向判断/关键矛盾/数据缺口），非键值堆砌。
+
+        数据缺失时段落内诚实标注 unavailable，绝不填造（铁律①②）。
+        """
+        ctx = context or {}
         parts = [
             f"📊 **{task_type.upper()} 分析报告（规则引擎版）**",
             "=" * 60,
             "",
-            "⚠️ AI 分析引擎未启用（请配置 LLM API Key 启用深度解读）",
+            "⚠️ AI 分析引擎未启用（请配置 LLM API Key 启用深度解读），以下为规则化结构判断。",
             "",
-            "【关键数据汇总】",
         ]
-        for k, v in context.items():
-            parts.append(f"- {k}: {v}")
+        parts.extend(self._fallback_direction(ctx))
         parts.append("")
-        parts.append("📌 说明：当前输出为规则引擎汇总，未含 AI 深度解读。")
+        parts.extend(self._fallback_counterpoints(ctx))
+        parts.append("")
+        parts.extend(self._fallback_quality(ctx))
+        parts.append("")
+        parts.append("📌 说明：当前为规则引擎结构化汇总，未含 AI 深度解读；缺失数据一律标注 unavailable。")
         parts.append("📌 配置方法：设置环境变量 DEEPSEEK_API_KEY 或在 config/settings.json 中填写 llm.api_key。")
+        parts.append("")
+        parts.append("---")
+        parts.append("⚠️ 免责声明：本分析由规则引擎生成，仅供学习研究参考，不构成投资建议。投资有风险，决策需谨慎。")
         return "\n".join(parts)
+
+    @staticmethod
+    def _fmt_factor(f: Any) -> str:
+        """Render one factor (dict / Factor-like / scalar) as a concise bullet."""
+        if hasattr(f, "to_dict"):
+            try:
+                f = f.to_dict()
+            except Exception:
+                return f"- {f}"
+        if isinstance(f, dict):
+            name = f.get("name") or f.get("category") or "因子"
+            seg = f"- {name}"
+            if f.get("score") is not None:
+                seg += f" 评分={f.get('score')}"
+            rationale = f.get("rationale") or f.get("note") or ""
+            if rationale:
+                seg += f"（{rationale}）"
+            return seg
+        return f"- {f}"
+
+    def _fallback_direction(self, ctx: Dict[str, Any]) -> List[str]:
+        """段一：方向判断（来自因子/方向/评分）。"""
+        lines = ["【一、方向判断】"]
+        head = []
+        if ctx.get("direction"):
+            head.append(f"方向={ctx.get('direction')}")
+        if ctx.get("score") is not None and str(ctx.get("score")).strip() != "":
+            head.append(f"评分={ctx.get('score')}")
+        if head:
+            lines.append("- 总体：" + "，".join(head))
+        factors = ctx.get("factors")
+        rendered: List[str] = []
+        if isinstance(factors, (list, tuple)) and factors:
+            rendered = [self._fmt_factor(f) for f in factors]
+        elif isinstance(factors, dict) and factors:
+            rendered = [f"- {k}: {self._fmt_factor(v).lstrip('- ')}" for k, v in factors.items()]
+        if rendered:
+            lines.append("- 因子拆解：")
+            lines.extend("  " + r for r in rendered)
+        if not head and not rendered:
+            lines.append("- unavailable：上下文未提供因子/方向/评分，不作方向判断。")
+        return lines
+
+    def _fallback_counterpoints(self, ctx: Dict[str, Any]) -> List[str]:
+        """段二：关键矛盾（来自 counterpoints 反方证据）。"""
+        lines = ["【二、关键矛盾】"]
+        cps = ctx.get("counterpoints")
+        items: List[str] = []
+        if isinstance(cps, (list, tuple)):
+            items = [str(c).strip() for c in cps if str(c).strip()]
+        elif isinstance(cps, str) and cps.strip():
+            items = [cps.strip()]
+        elif isinstance(cps, dict):
+            items = [f"{k}: {v}" for k, v in cps.items()]
+        if items:
+            for it in items:
+                lines.append(f"- {it}")
+        else:
+            lines.append("- unavailable：上下文未提供 counterpoints（反方证据），不列关键矛盾。")
+        return lines
+
+    def _fallback_quality(self, ctx: Dict[str, Any]) -> List[str]:
+        """段三：数据缺口（来自数据质量报告）。"""
+        lines = ["【三、数据缺口】"]
+        q = ctx.get("data_quality") or ctx.get("quality")
+        if isinstance(q, dict) and q:
+            status = q.get("status")
+            score = q.get("score")
+            missing = q.get("missing") or []
+            warnings = q.get("warnings") or []
+            if status:
+                lines.append(f"- 数据状态：{status}")
+            if score is not None:
+                lines.append(f"- 质量评分：{score}")
+            if missing:
+                lines.append("- 缺失字段：" + "、".join(str(m) for m in missing))
+            for w in warnings:
+                lines.append(f"- 警示：{w}")
+            if not status and score is None and not missing and not warnings:
+                lines.append("- unavailable：质量报告为空，无法评估数据缺口。")
+        elif q is not None and str(q).strip():
+            lines.append(f"- {q}")
+        else:
+            lines.append("- unavailable：上下文未提供数据质量报告，无法评估数据缺口。")
+        return lines
 
     def clear_cache(self):
         with self._cache_lock:
@@ -973,7 +1074,7 @@ def self_check() -> Dict[str, Any]:
     engine = get_engine()
     status = engine.status()
     return {
-        "version": "v17.0",
+        "version": "v17.2",
         "AIAnalysisEngine": "OK",
         "provider": status["provider"],
         "model": status["model"],

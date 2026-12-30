@@ -76,19 +76,25 @@ class TestHorizonPrediction(unittest.TestCase):
         from stock_researcher.prediction_v1100 import predict_horizon
         prices = [100 + i * 0.1 for i in range(30)]
         pred = predict_horizon(prices, horizon="1d")
-        # 短数据 → estimated
-        self.assertEqual(pred.quality, "estimated")
-        # 用 60 样本测 derived
+        # 铁律②：短数据（<60）主动弃权，不输出占位概率
+        self.assertTrue(pred.abstain)
+        self.assertEqual(pred.quality, "insufficient")
+        self.assertEqual(pred.probability, 0.0)
+        self.assertIsNone(pred.to_dict()["probability"])
+        # 用 60 样本测 derived（不弃权）
         prices_long = [100 + i * 0.05 for i in range(60)]
         pred2 = predict_horizon(prices_long, horizon="1d")
+        self.assertFalse(pred2.abstain)
         self.assertEqual(pred2.quality, "derived")
 
     def test_predict_empty_data(self):
         from stock_researcher.prediction_v1100 import predict_horizon
         pred = predict_horizon([], horizon="1d")
-        # 数据为空时也返回降级结果
+        # 铁律②：空数据弃权，方向中性、质量 insufficient、概率清零
+        self.assertTrue(pred.abstain)
         self.assertEqual(pred.direction, "neutral")
-        self.assertEqual(pred.quality, "estimated")
+        self.assertEqual(pred.quality, "insufficient")
+        self.assertEqual(pred.probability, 0.0)
 
     def test_predict_includes_support_resistance(self):
         from stock_researcher.prediction_v1100 import predict_horizon
@@ -113,6 +119,15 @@ class TestHorizonPrediction(unittest.TestCase):
         self.assertIn("horizon", d)
         self.assertIn("direction", d)
         self.assertIn("probability", d)
+
+    def test_predict_interval_centered_on_expected(self):
+        from stock_researcher.prediction_v1100 import predict_horizon
+        prices = [100 + i * 0.5 for i in range(120)]
+        pred = predict_horizon(prices, horizon="1M")
+        # 70% 区间应以预期收益为中心，而非固定以 0 为中心
+        mid = (pred.range_low + pred.range_high) / 2.0
+        self.assertAlmostEqual(mid, pred.expected_return, places=1)
+        self.assertLess(pred.range_low, pred.range_high)
 
 
 class TestMultiHorizonPrediction(unittest.TestCase):

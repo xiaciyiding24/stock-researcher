@@ -10,9 +10,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional
 
-from stock_researcher.tracker_portfolio import _atomic_json, _locked
+from stock_researcher.tracker_portfolio import _locked
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 EVO_DIR = SKILL_DIR / "data" / "evolution"
@@ -64,6 +64,7 @@ class PredictionRecord:
     trading_offset: Optional[int] = None
     magnitude_error_pct: Optional[float] = None
     brier_score: Optional[float] = None
+    event_threshold: Optional[float] = None
 
 
 class PredictionTracker:
@@ -144,6 +145,7 @@ class PredictionTracker:
                 baseline_price=baseline, as_of=as_of,
                 target_date=str(getattr(forecast, "target_date", "") or ""),
                 horizon_days=int(getattr(forecast, "horizon_days", HORIZON_DAYS.get(getattr(forecast, "horizon", "1d"), 1))),
+                event_threshold=float(getattr(forecast, "event_threshold", 0.0) or 0.0),
             )
             if self.log(record):
                 recorded.append(record.pred_id)
@@ -181,12 +183,15 @@ class PredictionTracker:
                 want_up = rec.predicted_direction in ("看多", "分歧偏多", "增持", "up", "bullish")
                 want_down = rec.predicted_direction in ("看空", "分歧偏空", "减持", "down", "bearish")
                 neutral = rec.predicted_direction in ("震荡", "中性", "分歧", "neutral", "flat")
+                # 铁律：hit 须与模型方向事件阈值一致（probability_up=P(收益>阈值)），而非简单收益符号。
+                thr = float(rec.event_threshold or 0.0)
+                neutral_thr = thr if thr > 0 else 0.5
                 if want_up:
-                    rec.direction_match = actual > 0
+                    rec.direction_match = actual > thr
                 elif want_down:
-                    rec.direction_match = actual < 0
+                    rec.direction_match = actual < -thr
                 elif neutral:
-                    rec.direction_match = abs(actual) < 0.5 and abs(rec.predicted_pct) < 1
+                    rec.direction_match = abs(actual) <= neutral_thr and abs(rec.predicted_pct) < 1
                 else:
                     rec.direction_match = False
                 rec.hit = rec.direction_match
@@ -206,13 +211,15 @@ class PredictionTracker:
         if not 0 <= confidence <= 1:
             return 0.25
         direction = record.predicted_direction
+        thr = float(record.event_threshold or 0.0)
+        neutral_thr = thr if thr > 0 else 0.5
         if direction in ("看多", "分歧偏多", "增持", "up", "bullish"):
-            probability, outcome = confidence, float(actual > 0)
+            probability, outcome = confidence, float(actual > thr)
         elif direction in ("看空", "分歧偏空", "减持", "down", "bearish"):
-            probability, outcome = confidence, float(actual < 0)
+            probability, outcome = confidence, float(actual < -thr)
         else:
             probability = confidence
-            outcome = float(abs(actual) < 0.5 and abs(record.predicted_pct) < 1)
+            outcome = float(abs(actual) <= neutral_thr and abs(record.predicted_pct) < 1)
         return round((probability - outcome) ** 2, 6)
 
     def _capture_context(self, code: str, as_of: str, days: int) -> Dict:
@@ -300,14 +307,16 @@ class PredictionTracker:
             return None
 
     def resolved_pairs(self, horizon: str = None, window_days: int = 365,
-                       limit: int = 1000) -> List[tuple]:
-        """已解析 (confidence, hit) 序列，供概率校准使用。"""
+                       limit: int = 1000, model: str = None) -> List[tuple]:
+        """已解析 (confidence, hit) 序列，供概率校准使用；可按模型过滤避免混池。"""
         cutoff = datetime.now() - timedelta(days=window_days)
         pairs = []
         for r in self._read_all():
             if r.status != "resolved" or r.hit is None:
                 continue
             if horizon and r.horizon != horizon:
+                continue
+            if model and model not in r.source_model:
                 continue
             ts = _parse_date(r.timestamp)
             if ts is None or ts < cutoff:

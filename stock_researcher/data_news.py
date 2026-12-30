@@ -8,7 +8,7 @@ News Data Fetching
 import re
 import json
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 try:
     from crawl_utils import safe_request
@@ -98,11 +98,20 @@ class NewsData:
             data = json.loads(m.group(1))
             articles = data.get("result", {}).get("cmsArticle", [])
 
+            # 东财搜索会把 "ZZZZ99" 拆成 "99" 模糊匹配大量无关文章；过滤明显不相关条目
+            code_str = str(code or "").strip()
+            need_match = code_str.lower()
             result = []
             for a in articles:
+                title = a.get("title", "") or ""
+                content = a.get("content", "") or title
+                if len(need_match) >= 3 and re.match(r"^[a-z0-9._-]+$", need_match):
+                    hay = f"{title} {content}".lower()
+                    if need_match not in hay:
+                        continue
                 result.append({
-                    "title": a.get("title", ""),
-                    "content": a.get("content", "") or a.get("title", ""),
+                    "title": title,
+                    "content": content,
                     "public_date": a.get("time", ""),
                     "type": a.get("type", ""),
                     "source": "东方财富"

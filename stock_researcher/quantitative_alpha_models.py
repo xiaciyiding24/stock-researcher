@@ -14,7 +14,7 @@ Alpha Models - Signal Generation Models
 """
 
 import math
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -628,43 +628,3 @@ def create_alpha_model(model_type: str, **kwargs) -> AlphaModel:
 # ============================================================
 # v3.1.0 增量 — Alpha 信号横截面稳健性
 # ============================================================
-
-def _cross_section_demean(values):
-    """横截面去均值（按天）— 用于去除市场共性 beta。"""
-    import numpy as _np
-    arr = _np.array(values, dtype=float)
-    return arr - _np.nanmean(arr)
-
-
-def robust_alpha_blend(alpha_signals, decay=0.94, max_period=12):
-    """对多周期 Alpha 信号做指数加权合成，结果稳定且对衰退不敏感。
-
-    Args:
-        alpha_signals: list of dicts {period, ic, ir, hit_rate}
-        decay: 指数衰减率（默认 0.94）
-        max_period: 最大考虑周期数
-    """
-    import math
-    out = []
-    weights_used = []
-    for sig in alpha_signals:
-        period = int(sig.get('period', 1))
-        if period > max_period:
-            continue
-        w = decay ** (period - 1)
-        weights_used.append(w)
-        out.append({
-            'period': period,
-            'weight': round(w, 4),
-            'ic': sig.get('ic', 0),
-            'ir': sig.get('ir', 0),
-            'hit_rate': sig.get('hit_rate', 0),
-        })
-    total_w = sum(weights_used) or 1.0
-    blended = {
-        'ic': round(sum(s['weight'] * s['ic'] for s in out) / total_w, 4),
-        'ir': round(sum(s['weight'] * s['ir'] for s in out) / total_w, 4),
-        'hit_rate': round(sum(s['weight'] * s['hit_rate'] for s in out) / total_w, 4),
-    }
-    return {'per_period': out, 'blended': blended,
-            'decay': decay, 'total_weight': round(total_w, 4)}

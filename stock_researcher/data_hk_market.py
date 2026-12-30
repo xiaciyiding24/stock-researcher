@@ -12,10 +12,9 @@
 
 import json
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List
 
-from stock_researcher.data_market_classifier import MarketClassifier, TENCENT_FIELD_MAP
-from stock_researcher.data_errors import safe_float, make_result, DataSourceError, handle_request
+from stock_researcher.data_errors import safe_float, make_result
 
 
 # ── 港股行业分类（恒生 + 申万混合）──────────────────────

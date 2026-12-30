@@ -302,22 +302,6 @@ class IndexAnalyzer:
 
 
 # 便捷函数
-def analyze_index_snapshot(index_code: str) -> IndexResult:
-    """分析单个指数"""
-    analyzer = IndexAnalyzer()
-    return analyzer.analyze_index(index_code)
-
-
-def analyze_all_indexes() -> List[IndexResult]:
-    """分析所有指数"""
-    analyzer = IndexAnalyzer()
-    return analyzer.analyze_all()
-
-
-def get_market_summary() -> Dict:
-    """获取市场摘要"""
-    analyzer = IndexAnalyzer()
-    return analyzer.get_market_summary()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2077,18 +2061,6 @@ def _fmt_currency(ccy: str) -> str:
             "TWD": "NT$", "AUD": "A$", "CAD": "C$"}.get(ccy, "")
 
 
-def forecast_index(code: str, horizons: List[str] = None) -> IndexForecastResult:
-    """便捷函数：预测指数多周期走势"""
-    return IndexForecaster().forecast(code, horizons)
-
-
-def list_global_indices() -> List[dict]:
-    """列出所有支持的全球指数"""
-    return [
-        {"code": code, "name": cfg["name"], "market": cfg["market"],
-         "currency": cfg["currency"]}
-        for code, cfg in GLOBAL_INDEX_CONFIG.items()
-    ]
 
 
 # ══════════════════════════════════════════════════════════════════════════════

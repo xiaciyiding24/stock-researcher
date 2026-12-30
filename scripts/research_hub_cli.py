@@ -1,6 +1,6 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v14 Research Intelligence Hub CLI.
+"""Research Intelligence Hub CLI（版本号见 stock_researcher.constants.VERSION）。
 
 用法：
   python scripts/research_hub_cli.py doctor --offline
@@ -13,9 +13,11 @@
   python scripts/research_hub_cli.py file --path data.csv --symbol 600519 --format both
   python scripts/research_hub_cli.py formats
   python scripts/research_hub_cli.py export --path brief.json --format pptx --out deck.pptx
+  python scripts/research_hub_cli.py share publish --report brief.json --visibility private
 
-退出码：0 成功；2 输入/文件问题；3 分析失败；4 部分标的失败或
-（diff 模式下）`--fail-on-material` 检测到实质变化；5 数据质量未达标；6 导出失败。
+退出码：0 成功；2 输入/文件问题；3 分析失败或分享不存在；4 部分标的失败或
+（diff 模式下）`--fail-on-material` 检测到实质变化；5 数据质量未达标；6 导出/分享库失败；
+7 分享权限不足；8 分享版本冲突。
 """
 from __future__ import annotations
 
@@ -31,8 +33,7 @@ if str(ROOT) not in sys.path:
 
 from stock_researcher import research_export
 from stock_researcher.research_batch import (
-    BatchResearcher, compare_report_files, parse_symbols,
-    GATE_CHOICES, meets_quality,
+    BatchResearcher, compare_report_files, GATE_CHOICES, meets_quality
 )
 from stock_researcher.research_portfolio import (
     PortfolioResearcher, holdings_from_file,
@@ -41,6 +42,11 @@ from stock_researcher.research_case_forecasting import CaseBasedForecastEngine, 
 from stock_researcher.research_contracts import DISCLAIMER, ResearchReport
 from stock_researcher.research_data import DatasetLoader, LiveDataProvider, infer_market
 from stock_researcher.research_hub import ResearchHub
+from stock_researcher.research_sharing import (
+    ShareConflictError, ShareError, ShareNotFoundError, SharePermissionError,
+    ShareStore, ShareValidationError, default_actor_id, default_share_store,
+    share_to_markdown,
+)
 
 _BINARY_FORMATS = ("docx", "pptx", "pdf")
 _FORMAT_CHOICES = ["markdown", "json", "text", "docx", "pptx", "pdf", "both"]
@@ -77,6 +83,23 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0 if result.get("success") else 6
 
 
+def cmd_evolve(args: argparse.Namespace) -> int:
+    """预测进化例行：结算已跟踪预测→按模型/周期统计命中→生成融合权重建议。
+
+    --mode propose 只建议（写审计，不改权重）；--mode apply 经确认后写入 weights.json，
+    由 fusion._load_weights 消费，闭合"预测→跟踪→校准→权重"回路 (v17.1)。
+    """
+    from stock_researcher.evolution_evolution_runner import run_self_evolution
+    try:
+        result = run_self_evolution(mode=args.mode)
+    except Exception as exc:
+        print(_json({"status": "error", "error": "进化例行失败：%s" % str(exc)[:200]}))
+        return 3
+    result["status"] = "ok"
+    print(_json(result))
+    return 0
+
+
 def _write_text(text: str, out: str, suffix: str) -> str:
     """把文本写到 out（补齐扩展名）；out 为空时打到 stdout，返回空串。"""
     if not out:
@@ -109,10 +132,24 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
     written: List[str] = []
     payload = result.to_dict()
-    payload["status"] = ("partial" if result.failed_rows
-                         else "ok" if result.gate_passed else "quality_gate_failed")
+    has_insufficient = any(r.status == "insufficient" for r in result.rows)
+    has_error = any(r.status == "error" for r in result.rows)
+    payload["status"] = (
+        ("insufficient" if (has_insufficient and not has_error) else "error")
+        if not result.ok_rows
+        else "partial" if result.failed_rows
+        else "ok" if result.gate_passed else "quality_gate_failed")
     payload["quality_gate"] = {"min_quality": args.min_quality or "any",
                                "passed": result.gate_passed}
+    if args.format == "both" and not args.out:
+        # 单 JSON 信封输出，stdout 保持可直接 json.loads
+        print(_json({"status": payload["status"], "markdown": result.to_markdown(),
+                     "data": payload, "disclaimer": DISCLAIMER}))
+        if not result.ok_rows:
+            return 3
+        if result.failed_rows:
+            return 4
+        return 0 if result.gate_passed else 5
     try:
         if args.format in ("markdown", "both"):
             out = str(Path(args.out).with_suffix("")) + ".md" if args.out and args.format == "both" else args.out
@@ -129,7 +166,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         return 6
 
     if written:
-        print(_json({"status": "ok" if not result.failed_rows else "partial",
+        print(_json({"status": payload["status"],
                      "summary": result.summary, "written": written,
                      "disclaimer": DISCLAIMER}))
     if not result.ok_rows:
@@ -157,10 +194,23 @@ def cmd_portfolio(args: argparse.Namespace) -> int:
         return 2
     written: List[str] = []
     payload = result.to_dict()
-    payload["status"] = ("partial" if result.failed_rows
-                         else "ok"  if result.gate_passed else "quality_gate_failed")
+    has_insufficient = any(r.status == "insufficient" for r in result.rows)
+    has_error = any(r.status == "error" for r in result.rows)
+    payload["status"] = (
+        ("insufficient" if (has_insufficient and not has_error) else "error")
+        if not result.ok_rows
+        else "partial" if result.failed_rows
+        else "ok" if result.gate_passed else "quality_gate_failed")
     payload["quality_gate"] = {"min_quality": args.min_quality or "any",
                                "passed": result.gate_passed}
+    if args.format == "both" and not args.out:
+        print(_json({"status": payload["status"], "markdown": result.to_markdown(),
+                     "data": payload, "disclaimer": DISCLAIMER}))
+        if not result.ok_rows:
+            return 3
+        if result.failed_rows:
+            return 4
+        return 0 if result.gate_passed else 5
     try:
         if args.format in ("markdown", "both"):
             out = str(Path(args.out).with_suffix("")) + ".md" if args.out and args.format == "both" else args.out
@@ -177,7 +227,7 @@ def cmd_portfolio(args: argparse.Namespace) -> int:
         return 6
 
     if written:
-        print(_json({"status": "ok" if not result.failed_rows else "partial",
+        print(_json({"status": payload["status"],
                      "summary": result.summary, "written": written,
                      "disclaimer": DISCLAIMER}))
     if not result.ok_rows:
@@ -275,25 +325,34 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(_json({"status": "error", "error": str(exc)[:300]}))
         return 3
+    gate_ok = meets_quality(report.data_quality.status, args.min_quality)
+    insufficient = report.data_quality.status == "insufficient"
+    gate = {"min_quality": args.min_quality or "any", "passed": gate_ok and not insufficient}
+    rc = 5 if (insufficient or not gate_ok) else 0
+    out_status = "ok" if rc == 0 else ("insufficient" if insufficient and not args.min_quality else "quality_gate_failed")
+    if args.format == "both" and not args.out:
+        # 单 JSON 信封输出，避免 Markdown/JSON/摘要三段拼接导致 stdout 无法解析
+        print(_json({
+            "status": out_status, "run_id": report.run_id,
+            "data_quality": report.data_quality.to_dict(),
+            "quality_gate": gate,
+            "markdown": _render(report, "markdown"),
+            "report": report.to_dict(),
+            "disclaimer": DISCLAIMER,
+        }))
+        return rc
     try:
         written = _write_outputs(report, args)
     except Exception as exc:
         print(_json({"status": "error", "run_id": report.run_id,
                      "error": str(exc)[:300]}))
         return 6
-    gate_ok = meets_quality(report.data_quality.status, args.min_quality)
-    gate = {"min_quality": args.min_quality or "any", "passed": gate_ok}
     if written:
-        print(_json({"status": "ok", "run_id": report.run_id,
+        print(_json({"status": out_status, "run_id": report.run_id,
                      "data_quality": report.data_quality.to_dict(),
                      "quality_gate": gate,
                      "written": written, "disclaimer": DISCLAIMER}))
-    elif args.format == "both":
-        print(_json({"run_id": report.run_id, "quality_gate": gate,
-                     "note": "Markdown 与 JSON 已输出到 stdout"}))
-    if not gate_ok or report.data_quality.status in ("insufficient",):
-        return 5
-    return 0
+    return rc
 
 def cmd_file(args: argparse.Namespace) -> int:
     try:
@@ -310,6 +369,22 @@ def cmd_file(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(_json({"status": "error", "error": str(exc)[:300]}))
         return 2
+    min_q = getattr(args, "min_quality", "") or ""
+    gate_ok = meets_quality(report.data_quality.status, min_q)
+    insufficient = report.data_quality.status == "insufficient"
+    gate = {"min_quality": min_q or "any", "passed": gate_ok and not insufficient}
+    rc = 5 if (insufficient or not gate_ok) else 0
+    out_status = "ok" if rc == 0 else "quality_gate_failed"
+    if args.format == "both" and not args.out:
+        print(_json({
+            "status": out_status, "run_id": report.run_id,
+            "data_quality": report.data_quality.to_dict(),
+            "quality_gate": gate,
+            "markdown": _render(report, "markdown"),
+            "report": report.to_dict(),
+            "disclaimer": DISCLAIMER,
+        }))
+        return rc
     try:
         written = _write_outputs(report, args)
     except Exception as exc:
@@ -317,10 +392,11 @@ def cmd_file(args: argparse.Namespace) -> int:
                      "error": str(exc)[:300]}))
         return 6
     if written:
-        print(_json({"status": "ok", "run_id": report.run_id,
+        print(_json({"status": out_status, "run_id": report.run_id,
                      "data_quality": report.data_quality.to_dict(),
+                     "quality_gate": gate,
                      "written": written, "disclaimer": DISCLAIMER}))
-    return 0
+    return rc
 
 
 def cmd_cases(args: argparse.Namespace) -> int:
@@ -330,8 +406,10 @@ def cmd_cases(args: argparse.Namespace) -> int:
         dataset = DatasetLoader.load(args.path)
         market, clean, inferred = infer_market(args.symbol or Path(dataset.name).stem)
         asset_type = args.asset_type or inferred
+        case_mapping = json.loads(args.mapping) if getattr(args, "mapping", "") else None
         series = DatasetLoader.to_price_series(dataset, args.symbol or clean,
-                                               asset_type=asset_type, market=market)
+                                               asset_type=asset_type, market=market,
+                                               mapping=case_mapping)
         forecasts = CaseBasedForecastEngine(case_library=library).forecast_multi(
             series.closes, dates=series.dates, symbol=args.symbol or clean,
             asset_type=asset_type, regime=args.regime, volumes=series.volumes,
@@ -342,6 +420,11 @@ def cmd_cases(args: argparse.Namespace) -> int:
     payload = {
         "status": "ok", "symbol": args.symbol or clean, "regime": args.regime,
         "case_count": len(library), "forecasts": [f.to_dict() for f in forecasts],
+        "forecast_conventions": {
+            "time_basis": "trading_days",
+            "interval_level": 0.90,
+            "confidence_definition": "置信度由样本量、有效样本量、样本外技能、稳定性与区间宽度合成，不等于上涨概率",
+        },
         "disclaimer": DISCLAIMER,
     }
     if args.format == "json":
@@ -351,18 +434,21 @@ def cmd_cases(args: argparse.Namespace) -> int:
         lines = [f"# {payload['symbol']} 历史案例预测", "",
                  f"- 案例库：{args.library}（{len(library)} 个案例）",
                  f"- 体制：{args.regime}", "",
-                 "| 周期 | 方向 | 上涨 | 震荡 | 下跌 | 中位收益 | 90%区间 | 样本外技能 | 稳定性 |",
-                 "|---|---|---:|---:|---:|---:|---|---:|---:|"]
+                 "| 周期 | 时间范围 | 方向 | 上涨/震荡/下跌 | 中位收益 | 90%区间 | 置信度 | 样本外技能 | 稳定性 |",
+                 "|---|---|---|---:|---:|---|---:|---:|---:|"]
         for f in forecasts:
             if f.abstain:
-                lines.append(f"| {f.horizon} | 弃权 | — | — | — | — | — | — | — |")
+                lines.append(f"| {f.horizon} | {f.time_range} | 弃权 | — | — | — | {f.confidence:.0%} | — | — |")
             else:
                 q05, q95 = f.quantiles.get("p05", 0), f.quantiles.get("p95", 0)
                 skill = f"{f.skill_score:+.3f}" if f.skill_score is not None else "—"
-                lines.append(f"| {f.horizon} | {f.direction} | {f.probability_up:.0%} | "
-                             f"{f.probability_flat:.0%} | {f.probability_down:.0%} | "
+                lines.append(f"| {f.horizon} | {f.time_range} | {f.direction} | "
+                             f"{f.probability_up:.0%}/{f.probability_flat:.0%}/{f.probability_down:.0%} | "
                              f"{f.median_return_pct:+.2f}% | [{q05:+.2f}%, {q95:+.2f}%] | "
-                             f"{skill} | {f.stability_score or 0:.2f} |")
+                             f"{f.confidence:.0%} | {skill} | {f.stability_score or 0:.2f} |")
+        lines.extend(["", "## 置信度说明", ""])
+        for f in forecasts:
+            lines.append(f"- {f.horizon}：{f.confidence_explanation}")
         lines.extend(["", "## 条件化复核计划", ""])
         for plan in payload["forecasts"]:
             p = plan.get("playbook") or {}
@@ -382,12 +468,110 @@ def cmd_cases(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_share_payload(path: str) -> Dict[str, Any]:
+    if not str(path or "").strip():
+        raise ShareValidationError("该操作需要 --report 指定研究简报 JSON")
+    try:
+        payload = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ShareValidationError(f"读取研究简报失败：{exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ShareValidationError(f"研究简报不是有效 JSON：{exc.msg}") from exc
+    if not isinstance(payload, dict):
+        raise ShareValidationError("研究简报 JSON 顶层必须是对象")
+    return payload
+
+
+def cmd_share(args: argparse.Namespace) -> int:
+    """分享发布与管理；权限为本地声明式身份，不替代真实认证。"""
+    store = ShareStore(args.store or default_share_store())
+    actor = args.actor or default_actor_id()
+    try:
+        if args.action in ("publish", "create", "update"):
+            payload = _load_share_payload(args.report)
+            if args.title:
+                payload["title"] = args.title
+            if args.action == "publish":
+                record = store.create(payload, actor_id=actor, visibility=args.visibility or "private")
+                record = store.publish(record["share_id"], actor_id=actor)
+            elif args.action == "create":
+                if not args.share_id:
+                    raise ShareValidationError("create 不需要 share_id")
+                record = store.create(payload, actor_id=actor, visibility=args.visibility or "private")
+            else:
+                if not args.share_id:
+                    raise ShareValidationError("update 需要 share_id")
+                record = store.update(args.share_id, payload, actor_id=actor,
+                                      expected_version=args.expected_version)
+        elif args.action == "get":
+            if not args.share_id:
+                raise ShareValidationError("get 需要 share_id")
+            record = store.get(args.share_id, actor_id=actor, version=args.version)
+            if args.format == "markdown":
+                print(share_to_markdown(record))
+                return 0
+        elif args.action == "list":
+            record = {"status": "ok", "shares": store.list(
+                actor_id=actor, visibility=args.visibility, limit=args.limit)}
+        elif args.action == "withdraw":
+            if not args.share_id:
+                raise ShareValidationError("withdraw 需要 share_id")
+            record = store.withdraw(args.share_id, actor_id=actor,
+                                    expected_version=args.expected_version)
+        elif args.action == "visibility":
+            if not args.share_id or not args.visibility:
+                raise ShareValidationError("visibility 需要 share_id 和 --visibility")
+            record = store.set_visibility(args.share_id, args.visibility, actor_id=actor,
+                                          expected_version=args.expected_version)
+        elif args.action == "grant":
+            if not args.share_id or not args.user or not args.role:
+                raise ShareValidationError("grant 需要 share_id、--user 和 --role")
+            record = store.grant(args.share_id, args.user, args.role, actor_id=actor,
+                                 expected_version=args.expected_version)
+        elif args.action == "revoke":
+            if not args.share_id or not args.user:
+                raise ShareValidationError("revoke 需要 share_id 和 --user")
+            record = store.revoke(args.share_id, args.user, actor_id=actor,
+                                  expected_version=args.expected_version)
+        elif args.action == "delete":
+            if not args.share_id:
+                raise ShareValidationError("delete 需要 share_id")
+            record = store.delete(args.share_id, actor_id=actor,
+                                  expected_version=args.expected_version)
+        elif args.action == "audit":
+            record = {"status": "ok", "events": store.audit(
+                args.share_id or "", actor_id=actor, limit=args.limit)}
+        else:
+            raise ShareValidationError(f"不支持的分享操作：{args.action}")
+        print(_json(record))
+        return 0
+    except ShareConflictError as exc:
+        print(_json({"status": "error", "code": exc.code, "error": str(exc)}))
+        return 8
+    except SharePermissionError as exc:
+        print(_json({"status": "error", "code": exc.code, "error": str(exc)}))
+        return 7
+    except ShareNotFoundError as exc:
+        print(_json({"status": "error", "code": exc.code, "error": str(exc)}))
+        return 3
+    except ShareValidationError as exc:
+        print(_json({"status": "error", "code": exc.code, "error": str(exc)}))
+        return 2
+    except ShareError as exc:
+        print(_json({"status": "error", "code": exc.code, "error": str(exc)}))
+        return 6
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="stock-researcher v16 Research Intelligence Hub")
+    from stock_researcher.constants import VERSION
+    tag = "v" + ".".join(VERSION.split(".")[:2])
+    parser = argparse.ArgumentParser(
+        description=f"stock-researcher {tag} Research Intelligence Hub")
     sub = parser.add_subparsers(dest="command", required=True)
 
     doctor = sub.add_parser("doctor", help="离线能力自检")
-    doctor.add_argument("--offline", action="store_true", default=True)
+    doctor.add_argument("--offline", action="store_true", default=True,
+                        help="离线自检（默认即离线，仅检查本地依赖与引擎，不访问网络）")
     doctor.set_defaults(func=cmd_doctor)
 
     live = sub.add_parser("live", help="有界实时刷新")
@@ -430,6 +614,8 @@ def build_parser() -> argparse.ArgumentParser:
     cases.add_argument("--symbol", default="")
     cases.add_argument("--asset-type", default="", choices=["", "stock", "fund", "index", "futures"])
     cases.add_argument("--regime", default="unknown", help="市场体制：unknown/bull/bear/range")
+    cases.add_argument("--mapping", default="",
+                       help='JSON 字段映射，如 {"close":"收盘价"}；与自动识别字段合并')
     cases.add_argument("--format", choices=["markdown", "json"], default="json")
     cases.add_argument("--out", default="")
     cases.set_defaults(func=cmd_cases)
@@ -445,6 +631,8 @@ def build_parser() -> argparse.ArgumentParser:
     file_cmd.add_argument("--format", choices=_FORMAT_CHOICES, default="json")
     file_cmd.add_argument("--out", default="")
     file_cmd.add_argument("--engine", default="auto")
+    file_cmd.add_argument("--min-quality", default="", choices=[""] + list(GATE_CHOICES),
+                          help="数据质量门槛；未达标或数据不足（insufficient）退出码为 5")
     file_cmd.set_defaults(func=cmd_file)
 
     batch = sub.add_parser("batch", help="多标的批量研究，输出对比表")
@@ -467,7 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     portfolio = sub.add_parser("portfolio", help="组合级研究：多持仓权重聚合 + 集中度/质量门槛 (v15.0)")
     portfolio.add_argument("--symbols", default="",
-                           help="持仓+权重，如 600519:0.5,hk:00700:0.3,AAPL；权重可省略=均分")
+                           help="持仓+权重，如 600519:0.5,hk:00700:0.3；或纯代码 hk:00700,600519（全部省略权重=均分，不可只给部分权重）")
     portfolio.add_argument("--question", default="")
     portfolio.add_argument("--file", default="",
                            help="持仓 CSV（表头 code,weight[,name]）；与 --symbols 二选一")
@@ -504,6 +692,29 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("--out", default="", help="输出路径；省略时用默认文件名落在当前目录")
     exp.add_argument("--engine", default="auto")
     exp.set_defaults(func=cmd_export)
+
+    evolve = sub.add_parser("evolve", help="预测进化例行：结算跟踪→命中率→融合权重建议 (v17.1)")
+    evolve.add_argument("--mode", default="propose", choices=["propose", "apply"],
+                        help="propose 只建议不改权重；apply 经用户确认后写入 weights.json")
+    evolve.set_defaults(func=cmd_evolve)
+
+    share = sub.add_parser("share", help="分享发布与管理（本地基础权限）")
+    share.add_argument("action", choices=["publish", "create", "get", "list", "update",
+                                         "withdraw", "visibility", "grant", "revoke",
+                                         "delete", "audit"])
+    share.add_argument("share_id", nargs="?", default="")
+    share.add_argument("--report", default="", help="研究简报 JSON 路径（publish/create/update 必填）")
+    share.add_argument("--title", default="", help="分享标题")
+    share.add_argument("--visibility", default="", choices=["", "private", "unlisted", "public"])
+    share.add_argument("--actor", default="", help="本地声明式身份；默认取环境变量或 local-user")
+    share.add_argument("--user", default="", help="授权/撤销的用户标识")
+    share.add_argument("--role", default="", choices=["", "editor", "viewer"])
+    share.add_argument("--expected-version", type=int, default=None, help="乐观锁版本号")
+    share.add_argument("--version", type=int, default=None, help="读取历史版本（仅 owner/editor）")
+    share.add_argument("--store", default="", help="分享库 JSON 路径；默认 ~/.stock-researcher/shares.json")
+    share.add_argument("--format", choices=["json", "markdown"], default="json", help="get 的输出格式")
+    share.add_argument("--limit", type=int, default=100, help="list/audit 返回条数")
+    share.set_defaults(func=cmd_share)
     return parser
 
 

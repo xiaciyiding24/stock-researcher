@@ -313,7 +313,7 @@ def validate(staging: str, plugin: dict) -> list:
 
     # stock_researcher 核心包完整性
     pkg_dir = os.path.join(skill_dir, 'stock_researcher')
-    expected_modules = ['__init__.py', 'quantitative_engine.py', 'agents.py',
+    expected_modules = ['__init__.py', 'core_analyzer.py', 'agents.py',
                         'voice_command.py', 'knowledge_sync.py']
     for mod in expected_modules:
         check(f'stock_researcher/{mod}', os.path.isfile(os.path.join(pkg_dir, mod)))
@@ -372,7 +372,7 @@ def verify_zip(zip_path: str, pkg_folder: str) -> list:
             f'skills/{PLUGIN_NAME}/SKILL.md',
             f'skills/{PLUGIN_NAME}/scripts/stock_predict.py',
             f'skills/{PLUGIN_NAME}/stock_researcher/__init__.py',
-            f'skills/{PLUGIN_NAME}/stock_researcher/quantitative_engine.py',
+            f'skills/{PLUGIN_NAME}/stock_researcher/core_analyzer.py',
             f'skills/{PLUGIN_NAME}/tests/conftest.py',
         ]
         for rel in key_rels:
