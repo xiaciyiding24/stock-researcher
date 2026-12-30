@@ -1,11 +1,8 @@
 # -*- coding: utf-8 -*-
 import math
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Tuple
 from dataclasses import dataclass
-from datetime import datetime
-import urllib.request
-from typing import Dict, List, Optional, Tuple
-from datetime import datetime
+from typing import Dict, List, Tuple
 
 # ==============================================================
 

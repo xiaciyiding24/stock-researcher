@@ -17,3 +17,7 @@ Thumbs.db
 
 # Node(如安装前端工具)
 node_modules/
+
+# 运行期产物
+data/
+outputs/

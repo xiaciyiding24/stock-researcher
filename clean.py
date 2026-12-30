@@ -53,6 +53,8 @@ RUNTIME_DIRS = [
 # 源码树里必须留着、只是不出包的目录：data/evolution/predictions.jsonl 是概率校准
 # 的真实命中历史，清库等于把预测自评能力删掉，所以 --full 也不许动它。
 KEEP_IN_SOURCE_TREE = ("data",)
+# 仅 GitHub 仓库展示用的封面/预览图目录：不进技能包，也不属于上传候选。
+REPO_ASSET_DIRS = ("assets",)
 
 # 已知二进制扩展名
 BINARY_EXTS = {
@@ -172,7 +174,7 @@ def _package_members(extra_exclude=()):
 
 def _scan_binary() -> list:
     # dist/ 也必须扫描：平台上传项目根目录时不会忽略旧 zip。
-    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "data"}
+    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", "data", *REPO_ASSET_DIRS}
     return [f for f in SKILL_DIR.rglob("*")
             if f.is_file() and f.suffix.lower() in BINARY_EXTS
             and not any(part in ignored for part in f.relative_to(SKILL_DIR).parts)]
@@ -225,7 +227,7 @@ def _source_files():
 
 def _root_upload_files():
     """平台实际上传项目根目录时的候选：连 dist/、data/、无扩展名文件也计入。"""
-    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa"}
+    ignored = {".git", ".cache", ".pytest_cache", "__pycache__", ".mimosa", *REPO_ASSET_DIRS}
     for path in SKILL_DIR.rglob("*"):
         if not path.is_file():
             continue

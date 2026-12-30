@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
-from stock_researcher.report_ir import IR_VERSION, ReportDocument, coerce_document
+from stock_researcher.report_ir import ReportDocument, coerce_document
 
 LOG = logging.getLogger("stock_researcher.research_export")
 

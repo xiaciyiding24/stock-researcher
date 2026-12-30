@@ -8,7 +8,7 @@ PDF Report Generator
 import os
 from pathlib import Path
 from typing import Dict, List
-from datetime import datetime, date
+from datetime import date
 
 # PDF生成
 try:

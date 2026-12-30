@@ -1705,7 +1705,6 @@ def detect_cycle_stage(market: str = "cn") -> CycleStageResult:
 # ranking = fc.rank_sectors(market="cn", horizon="1M")
 # """
 
-from datetime import datetime
 from pathlib import Path
 import sys
 

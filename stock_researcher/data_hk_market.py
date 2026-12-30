@@ -11,7 +11,6 @@
 """
 
 import json
-import time
 from typing import Dict, List
 
 from stock_researcher.data_errors import safe_float, make_result

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
-from typing import Dict, List
+from typing import List, Tuple
+from typing import List
 
 # ==============================================================
 
