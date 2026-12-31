@@ -10,7 +10,7 @@
 >
 > **English** · Global quant research: A/HK/US stocks, funds, ETFs, futures, gold and bonds with probabilistic forecasts, source failover, traceable evidence, pure stdlib.
 
-**Start here / 从这里开始** · [⚡ Quickstart / 30 秒上手](#quickstart) · [中文能力地图](#capability-map-zh) · [English capability map](#capability-map-en) · [English](#english) · [Download ZIP / 下载](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) · [All 29 Skills / 全部合集](https://github.com/xiaciyiding24/xiaciyiding24)
+**Start here / 从这里开始** · [⚡ Quickstart / 30 秒上手](#quickstart) · [中文能力地图](#capability-map-zh) · [English capability map](#capability-map-en) · [English](#english) · [Download ZIP / 下载](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) · [All 30 Skills / 全部合集](https://github.com/xiaciyiding24/xiaciyiding24)
 
 **文本导航 / Text navigation**
 
@@ -31,7 +31,7 @@
 
 > Install this skill: https://github.com/xiaciyiding24/stock-researcher . Read SKILL.md and research 600519 — data, probabilistic forecast and evidence chain — using stock-researcher.
 
-[![Download ZIP](https://img.shields.io/badge/Download_ZIP-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) [![All_29_Skills](https://img.shields.io/badge/All_29_Skills-0969da?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/xiaciyiding24)
+[![Download ZIP](https://img.shields.io/badge/Download_ZIP-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/stock-researcher/releases/latest/download/stock-researcher.zip) [![All_30_Skills](https://img.shields.io/badge/All_30_Skills-0969da?style=for-the-badge&logo=github&logoColor=white)](https://github.com/xiaciyiding24/xiaciyiding24)
 
 ⭐ [喜欢就点个 Star / Star this repo](https://github.com/xiaciyiding24/stock-researcher/stargazers) — 你的 Star 会帮助更多人发现这个 Skill。/ Your star helps more people discover it.
 
